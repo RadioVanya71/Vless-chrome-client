@@ -83,7 +83,10 @@ async fn tls_verification_enforced() {
     .await
     .expect("missing diagnostic from Xray")
     .unwrap();
-    assert_eq!(*reported, Some("TLS до сервера: ошибка проверки сертификата"));
+    assert_eq!(
+        *reported,
+        Some("TLS до сервера: ошибка проверки сертификата")
+    );
     drop(reported);
     core.stop().await;
 }

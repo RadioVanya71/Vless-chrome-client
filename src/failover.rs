@@ -514,11 +514,21 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                                 let _permit = limiter.acquire_owned().await?;
                                 let mut core = Core::start(&path, &target).await?;
                                 if !manual
-                                    && health::observed_probe(&core.endpoint, &settings, core.faults.clone()).await.is_err()
+                                    && health::observed_probe(
+                                        &core.endpoint,
+                                        &settings,
+                                        core.faults.clone(),
+                                    )
+                                    .await
+                                    .is_err()
                                 {
                                     tokio::time::sleep(Duration::from_millis(300)).await;
-                                    if let Err(reason) =
-                                        health::observed_probe(&core.endpoint, &settings, core.faults.clone()).await
+                                    if let Err(reason) = health::observed_probe(
+                                        &core.endpoint,
+                                        &settings,
+                                        core.faults.clone(),
+                                    )
+                                    .await
                                     {
                                         core.stop().await;
                                         return Err(reason);

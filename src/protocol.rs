@@ -63,16 +63,30 @@ pub fn command(path: &Path) -> Command {
 fn fault_label(line: &[u8]) -> Option<&'static str> {
     let text = std::str::from_utf8(line).ok()?;
     const SIGNS: &[(&str, &str)] = &[
-        ("REALITY: received real certificate", "REALITY: сервер не подтвердил подлинность"),
-        ("REALITY: processed invalid connection", "REALITY: сервер не подтвердил подлинность"),
-        ("REALITY: failed to get fingerprint", "REALITY: отпечаток TLS не принят"),
+        (
+            "REALITY: received real certificate",
+            "REALITY: сервер не подтвердил подлинность",
+        ),
+        (
+            "REALITY: processed invalid connection",
+            "REALITY: сервер не подтвердил подлинность",
+        ),
+        (
+            "REALITY: failed to get fingerprint",
+            "REALITY: отпечаток TLS не принят",
+        ),
         ("x509:", "TLS до сервера: ошибка проверки сертификата"),
-        ("failed to decode response header", "VLESS: не получен корректный ответ сервера"),
+        (
+            "failed to decode response header",
+            "VLESS: не получен корректный ответ сервера",
+        ),
         ("bad handshake", "Транспорт: сервер отклонил рукопожатие"),
         ("connection refused", "TCP: сервер отклонил соединение"),
         ("no such host", "DNS: Xray не разрешил имя узла"),
     ];
-    SIGNS.iter().find_map(|(sign, label)| text.contains(sign).then_some(*label))
+    SIGNS
+        .iter()
+        .find_map(|(sign, label)| text.contains(sign).then_some(*label))
 }
 
 async fn read_faults(pipe: impl AsyncRead + Unpin, tx: watch::Sender<Option<&'static str>>) {
