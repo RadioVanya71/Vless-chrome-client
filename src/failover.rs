@@ -88,7 +88,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
     let mut round: Option<JoinHandle<()>> = None;
     let mut importer: Option<Import> = None;
     let mut manual_import = false;
-    let mut active_probe: Option<(Uuid, JoinHandle<Option<f64>>)> = None;
+    let mut active_probe: Option<(Uuid, JoinHandle<health::Measurement>)> = None;
     let mut next_check = Instant::now();
     let mut next_active = Instant::now();
     let mut force_all = false;
@@ -321,13 +321,14 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                 let mut s = state.lock().unwrap();
                 let q = s.quality.entry(id).or_default();
                 if q.last_check.is_none_or(|t| t <= checked_at) {
-                    q.record(ms, checked_at, &cfg.settings);
+                    q.record_probe(ms, checked_at, &cfg.settings);
                 }
             }
         }
         if active_probe.as_ref().is_some_and(|(_, j)| j.is_finished()) {
             let (id, j) = active_probe.take().unwrap();
-            let ms = j.await.ok().flatten();
+            let result = j.await.unwrap_or_else(|_| Err("Проверка прервана".into()));
+            let failed = result.is_err();
             if active.as_ref().is_some_and(|(s, _)| s.id == id) {
                 state
                     .lock()
@@ -335,10 +336,10 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                     .quality
                     .entry(id)
                     .or_default()
-                    .record(ms, now, &cfg.settings);
+                    .record_probe(result, now, &cfg.settings);
             }
             next_active = Instant::now()
-                + Duration::from_secs(if ms.is_none() {
+                + Duration::from_secs(if failed {
                     2
                 } else {
                     cfg.settings.interval_secs
@@ -386,14 +387,18 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                         }
                     }
                 }
-                _ => {
+                failed => {
+                    let reason = match failed {
+                        Ok(Err(error)) => error.to_string(),
+                        _ => "Запуск профиля прерван".into(),
+                    };
                     let mut s = state.lock().unwrap();
                     let q = s.quality.entry(server.id).or_default();
                     q.failed_switches += 1;
-                    q.record(None, now, &cfg.settings);
+                    q.record_probe(Err(reason.clone()), now, &cfg.settings);
                     q.cooldown_until = now + cfg.settings.cooldown_secs;
                     s.status = "Не удалось подключиться; поиск доступного сервера".into();
-                    s.event("Неудачное переключение; сервер в cooldown");
+                    s.event(&format!("Ошибка подключения: {reason}"));
                     next_check = Instant::now();
                 }
             }
@@ -461,14 +466,15 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                             server,
                             tokio::spawn(async move {
                                 let _permit = limiter.acquire_owned().await?;
-                                let mut core = Core::start(&path, &target).await?;
+                                let mut core = Core::start(&path, &target)
+                                    .await
+                                    .map_err(|_| anyhow::anyhow!("Не удалось запустить профиль в Xray"))?;
                                 if health::probe(&core.endpoint, &settings).await.is_err() {
                                     tokio::time::sleep(Duration::from_millis(300)).await;
-                                    if health::probe(&core.endpoint, &settings).await.is_ok() {
-                                        return Ok(core);
+                                    if let Err(reason) = health::probe(&core.endpoint, &settings).await {
+                                        core.stop().await;
+                                        return Err(reason);
                                     }
-                                    core.stop().await;
-                                    anyhow::bail!("Канал не прошёл проверку");
                                 }
                                 Ok(core)
                             }),
@@ -494,7 +500,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                     server.id,
                     tokio::spawn(async move {
                         let _permit = limiter.acquire_owned().await.ok();
-                        health::probe(&ep, &settings).await.ok()
+                        health::probe(&ep, &settings).await.map_err(|e| e.to_string())
                     }),
                 ));
             }

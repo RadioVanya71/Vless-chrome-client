@@ -74,6 +74,7 @@ pub struct App {
     reveal: bool,
     awaiting_import: bool,
     sort: Sort,
+    details: Option<uuid::Uuid>,
     notice: Option<&'static str>,
 }
 
@@ -120,6 +121,7 @@ impl App {
             reveal: false,
             awaiting_import: false,
             sort: Sort::Name,
+            details: None,
             notice: None,
         }
     }
@@ -300,7 +302,7 @@ impl eframe::App for App {
                             }
                         }
                         Page::Servers => {
-                            if servers(ui, &mut s, &mut cmds, &mut self.sort) {
+                            if servers(ui, &mut s, &mut cmds, &mut self.sort, &mut self.details) {
                                 self.page = Page::Subscriptions;
                             }
                         }
@@ -499,7 +501,13 @@ fn score(quality: Option<&Quality>) -> f64 {
     quality.map_or(f64::INFINITY, Quality::score)
 }
 
-fn servers(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>, sort: &mut Sort) -> bool {
+fn servers(
+    ui: &mut egui::Ui,
+    s: &mut State,
+    cmds: &mut Vec<Command>,
+    sort: &mut Sort,
+    details: &mut Option<uuid::Uuid>,
+) -> bool {
     let total = s.config.servers.len();
     let unavailable = s.config.unavailable_profiles.len();
     let profile_count = total + unavailable;
@@ -546,79 +554,90 @@ fn servers(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>, sort: &mut
             Sort::Stability => score(qa).total_cmp(&score(qb)),
         }
     });
+    muted(ui, "Кружок выбирает основной сервер. Нажмите название для подробностей.");
+    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.spacing_mut().interact_size.y = 24.0;
+    let name_width = (ui.available_width() - 232.0).max(85.0);
+    let unchecked = Quality::default();
     let mut remove = None;
     for index in ids {
         let server = &mut s.config.servers[index];
-        let quality = s.quality.get(&server.id).cloned().unwrap_or_default();
+        let q = s.quality.get(&server.id).unwrap_or(&unchecked);
         let active = s.current == Some(server.id);
-        let (color, status) = match (quality.current_ms, quality.last_check) {
-            (_, None) => (MUTED, "Не проверен"),
-            (None, Some(_)) => (ERROR, "Недоступен"),
-            (Some(value), _) if value > s.config.settings.max_ping_ms as f64 => (WARN, "Медленный"),
-            _ => (GOOD, "Работает"),
+        let color = match q.current_ms {
+            Some(ms) if ms > s.config.settings.max_ping_ms as f64 => WARN,
+            Some(_) => GOOD,
+            None if q.last_check.is_some() => ERROR,
+            None => MUTED,
+        };
+        let result = match (q.current_ms, q.last_check) {
+            (Some(value), _) => ms(Some(value)),
+            (None, Some(_)) => "Ошибка пробы".into(),
+            _ => "Не проверен".into(),
         };
         ui.push_id(server.id, |ui| {
-            card(ui, if active { HERO } else { SURFACE }, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    status_dot(ui, color);
-                    ui.label(RichText::new(server.label()).size(17.0).strong());
-                    ui.colored_label(color, ms(quality.current_ms));
-                    muted(ui, if active { "Активен" } else { status });
-                });
-                muted(
-                    ui,
-                    format!(
-                        "{}:{}  ·  {} / {}",
-                        server.host,
-                        server.port,
-                        server.transport.to_uppercase(),
-                        server.security.to_uppercase()
-                    ),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .radio(s.config.primary == Some(server.id), "Основной")
-                        .clicked()
-                    {
-                        s.config.primary = Some(server.id);
-                        cmds.push(Command::Save);
+            ui.horizontal(|ui| {
+                if ui
+                    .radio(s.config.primary == Some(server.id), "")
+                    .on_hover_text("Выбрать основным")
+                    .clicked()
+                {
+                    s.config.primary = Some(server.id);
+                    cmds.push(Command::Save);
+                }
+                let name = RichText::new(server.label()).color(if active { GOOD } else { TEXT });
+                let label = egui::Label::new(name).truncate().sense(egui::Sense::click());
+                if ui
+                    .add_sized([name_width, 24.0], label)
+                    .on_hover_text(format!("{}:{}", server.host, server.port))
+                    .clicked()
+                {
+                    *details = (Some(server.id) != *details).then_some(server.id);
+                }
+                status_dot(ui, color);
+                ui.add_sized(
+                    [100.0, 24.0],
+                    egui::Label::new(RichText::new(result).color(color)),
+                )
+                .on_hover_text(q.last_error.as_deref().unwrap_or("HTTPS через VLESS"));
+                if ui
+                    .checkbox(&mut server.auto, "Авто")
+                    .on_hover_text("Участвует в автопереключении")
+                    .changed()
+                {
+                    cmds.push(Command::Save);
+                }
+            });
+            if *details == Some(server.id) {
+                card(ui, SURFACE, |ui| {
+                    ui.label(format!(
+                        "{}:{}  ·  {} / {} {}",
+                        server.host, server.port, server.transport, server.security, server.flow
+                    ));
+                    if active {
+                        ui.colored_label(GOOD, "Текущий сервер");
                     }
-                    if ui
-                        .checkbox(&mut server.auto, "Участвует в автопереключении")
-                        .changed()
-                    {
-                        cmds.push(Command::Save);
+                    if let Some(reason) = &q.last_error {
+                        ui.colored_label(WARN, reason);
                     }
-                });
-                ui.collapsing("Качество и настройки", |ui| {
                     muted(
                         ui,
                         format!(
                             "Средняя: {}   ·   EWMA: {}   ·   Ошибки: {:.0}%",
-                            ms(quality.mean()),
-                            ms(quality.ewma_ms),
-                            100.0 * quality.error_rate()
+                            ms(q.mean()),
+                            ms(q.ewma_ms),
+                            100.0 * q.error_rate()
                         ),
                     );
-                    muted(
-                        ui,
-                        format!("Последняя успешная проверка: {}", age(quality.last_success)),
-                    );
-                    let cooldown = quality.cooldown_until.saturating_sub(model::now());
+                    muted(ui, format!("Последняя успешная проверка: {}", age(q.last_success)));
+                    let cooldown = q.cooldown_until.saturating_sub(model::now());
                     if cooldown > 0 {
                         ui.colored_label(WARN, format!("Пауза после ошибки: ещё {cooldown} с"));
-                    }
-                    if !server.flow.is_empty() {
-                        muted(ui, format!("Режим потока: {}", server.flow));
                     }
                     ui.horizontal_wrapped(|ui| {
                         let name = server.custom_name.get_or_insert_with(String::new);
                         if ui
-                            .add(
-                                egui::TextEdit::singleline(name)
-                                    .desired_width(220.0)
-                                    .hint_text("Пользовательское имя"),
-                            )
+                            .add(egui::TextEdit::singleline(name).hint_text("Название сервера"))
                             .lost_focus()
                         {
                             cmds.push(Command::Save);
@@ -628,7 +647,7 @@ fn servers(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>, sort: &mut
                         }
                     });
                 });
-            });
+            }
         });
     }
     if let Some(id) = remove {
@@ -646,26 +665,23 @@ fn unavailable_profiles(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command
     if s.config.unavailable_profiles.is_empty() {
         return;
     }
-    ui.label(RichText::new("Несовместимые профили").size(18.0).strong());
+    let count = s.config.unavailable_profiles.len();
     let mut remove = None;
-    for profile in &s.config.unavailable_profiles {
-        ui.push_id(profile.id, |ui| {
-            card(ui, SURFACE, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    status_dot(ui, WARN);
-                    ui.strong(&profile.label);
-                    ui.colored_label(WARN, "Подключение недоступно");
+    egui::CollapsingHeader::new(format!("Несовместимые профили ({count})"))
+        .id_salt("unavailable-profiles")
+        .show(ui, |ui| {
+            for profile in &s.config.unavailable_profiles {
+                ui.push_id(profile.id, |ui| {
+                    ui.collapsing(&profile.label, |ui| {
+                        muted(ui, &profile.address);
+                        ui.colored_label(WARN, &profile.reason);
+                        if ui.button("Убрать из списка").clicked() {
+                            remove = Some(profile.id);
+                        }
+                    });
                 });
-                if !profile.address.is_empty() {
-                    muted(ui, &profile.address);
-                }
-                muted(ui, &profile.reason);
-                if ui.button("Убрать из списка").clicked() {
-                    remove = Some(profile.id);
-                }
-            });
+            }
         });
-    }
     if let Some(id) = remove {
         s.config
             .unavailable_profiles
@@ -735,7 +751,7 @@ fn settings(ui: &mut egui::Ui, c: &mut Settings, cmds: &mut Vec<Command>) {
                     0..=168
                 );
             });
-        muted(ui, "Адрес HTTPS-проверки. Ожидается ответ HTTP 204.");
+        muted(ui, "HTTPS-проверка через сервер, ожидается HTTP 204. Для стандартного адреса есть резервный.");
         ui.add(egui::TextEdit::singleline(&mut c.probe_url).desired_width(f32::INFINITY));
     });
     if ui.add(action("Сохранить настройки")).clicked() {
@@ -761,5 +777,43 @@ fn journal(ui: &mut egui::Ui, s: &State) {
                 ui.colored_label(color, message);
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{model::Config, subscription::parse_link};
+
+    #[test]
+    fn twelve_servers_fit_without_opening_details() {
+        let mut cfg = Config::default();
+        for port in 4000..4012 {
+            let uri = format!(
+                "vless://00000000-0000-0000-0000-000000000001@example.com:{port}?security=tls"
+            );
+            cfg.servers.push(parse_link(&uri).unwrap());
+        }
+        let mut state = State::new(cfg);
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(550.0, 580.0),
+            )),
+            ..Default::default()
+        };
+        let mut height = 0.0;
+        let mut sort = Sort::Name;
+        let mut details = None;
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.vertical(|ui| {
+                    servers(ui, &mut state, &mut Vec::new(), &mut sort, &mut details);
+                    height = ui.min_size().y;
+                });
+            });
+        });
+        assert!(height > 200.0 && height < 560.0, "list height {height}");
     }
 }

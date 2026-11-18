@@ -61,6 +61,16 @@ fn vision_ws_rejected() {
     assert!(parse_link(&URI.replace("type=tcp", "type=ws&flow=xtls-rprx-vision")).is_err());
 }
 #[test]
+fn reality_accepts_additional_xray_presets() {
+    let params = "security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let uri = URI.replace("security=tls", params);
+    for fp in ["ios", "edge", "random", "randomized"] {
+        let server = parse_link(&uri.replace("type=tcp", &format!("type=tcp&fp={fp}"))).unwrap();
+        assert_eq!(server.fingerprint, fp);
+    }
+    assert!(parse_link(&uri.replace("type=tcp", "type=tcp&fp=unknown")).is_err());
+}
+#[test]
 fn reality_key_rejected() {
     assert!(parse_link(&URI.replace("security=tls", "security=reality&pbk=bad")).is_err());
 }

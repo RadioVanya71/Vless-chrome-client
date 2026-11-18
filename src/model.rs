@@ -100,7 +100,7 @@ impl Default for Settings {
             timeout_secs: 8,
             subscription_hours: 24,
             launch_chrome: false,
-            probe_url: "https://www.gstatic.com/generate_204".into(),
+            probe_url: crate::health::DEFAULT_PROBE.into(),
             chrome_path: String::new(),
         }
     }
@@ -153,6 +153,7 @@ impl Default for Config {
 }
 #[derive(Clone, Default, Debug)]
 pub struct Quality {
+    pub last_error: Option<String>,
     pub samples: VecDeque<Option<f64>>,
     pub current_ms: Option<f64>,
     pub ewma_ms: Option<f64>,
@@ -164,6 +165,20 @@ pub struct Quality {
     pub failed_switches: u32,
 }
 impl Quality {
+    pub fn record_probe(
+        &mut self,
+        result: std::result::Result<f64, String>,
+        now: u64,
+        settings: &Settings,
+    ) {
+        let (ms, error) = match result {
+            Ok(ms) => (Some(ms), None),
+            Err(error) => (None, Some(error)),
+        };
+        self.record(ms, now, settings);
+        self.last_error = error;
+    }
+
     pub fn record(&mut self, ms: Option<f64>, now: u64, settings: &Settings) {
         self.last_check = Some(now);
         self.current_ms = ms;

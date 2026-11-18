@@ -113,9 +113,13 @@ pub fn parse_link(input: &str) -> Result<Server> {
                 && short_id.bytes().all(|c| c.is_ascii_hexdigit()),
             "Неверный short ID"
         );
+        ensure!(!sni.is_empty(), "Пустое имя сервера SNI для REALITY");
         ensure!(
-            !sni.is_empty() && ["chrome", "firefox", "safari"].contains(&fingerprint.as_str()),
-            "Неподдерживаемый fingerprint или SNI"
+            matches!(
+                fingerprint.as_str(),
+                "chrome" | "firefox" | "safari" | "ios" | "edge" | "random" | "randomized"
+            ),
+            "Неподдерживаемый отпечаток TLS для REALITY"
         );
     }
     let mode = get("mode", "gun");
