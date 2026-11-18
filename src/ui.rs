@@ -161,7 +161,7 @@ impl App {
                         (MUTED, "Локальный прокси")
                     };
                     ui.horizontal(|ui| {
-                        ui.colored_label(color, "●");
+                        status_dot(ui, color);
                         ui.label(RichText::new(label).size(12.0).color(MUTED));
                     });
                 });
@@ -349,6 +349,11 @@ fn page_title(ui: &mut egui::Ui, title: &str, subtitle: &str) {
     ui.add_space(10.0);
 }
 
+fn status_dot(ui: &mut egui::Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 4.0_f32, color);
+}
+
 fn metric(ui: &mut egui::Ui, label: &str, value: impl Into<String>) {
     muted(ui, label);
     ui.label(RichText::new(value).size(20.0).strong());
@@ -400,7 +405,7 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
             MUTED
         };
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(color, "●");
+            status_dot(ui, color);
             ui.label(RichText::new(&s.status).color(color).size(15.0));
         });
         let label = s
@@ -548,7 +553,7 @@ fn servers(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>, sort: &mut
         ui.push_id(server.id, |ui| {
             card(ui, if active { HERO } else { SURFACE }, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(color, "●");
+                    status_dot(ui, color);
                     ui.label(RichText::new(server.label()).size(17.0).strong());
                     ui.colored_label(color, ms(quality.current_ms));
                     muted(ui, if active { "Активен" } else { status });
