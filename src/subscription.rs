@@ -234,17 +234,13 @@ pub async fn download(address: &str) -> Result<Vec<Server>> {
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|_| anyhow::anyhow!("Не удалось подготовить загрузку подписки"))?;
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|err| {
-            if err.is_timeout() {
-                anyhow::anyhow!("Сервер подписки не ответил вовремя")
-            } else {
-                anyhow::anyhow!("Не удалось загрузить подписку по HTTPS")
-            }
-        })?;
+    let response = client.get(url).send().await.map_err(|err| {
+        if err.is_timeout() {
+            anyhow::anyhow!("Сервер подписки не ответил вовремя")
+        } else {
+            anyhow::anyhow!("Не удалось загрузить подписку по HTTPS")
+        }
+    })?;
     let status = response.status();
     ensure!(
         !status.is_redirection(),
