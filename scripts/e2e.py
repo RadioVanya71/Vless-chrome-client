@@ -80,6 +80,8 @@ def main():
                        VLESS_TEST_URI='vless://'+first+base,
                        VLESS_TEST_VISION_URI='vless://'+vision+base+'&flow=xtls-rprx-vision',
                        VLESS_TEST_UNTRUSTED_URI=f'vless://{first}@127.0.0.1:{untrusted_port}?type=tcp&security=tls&sni=localhost')
+            subprocess.run(['cargo', 'test', '--locked', '--lib', 'health::tests::production_probe_through_private_socks',
+                            '--', '--ignored', '--exact'], cwd=root, env=env, check=True)
             subprocess.run(['cargo', 'test', '--locked', '--test', 'e2e', '--', '--ignored', '--test-threads=1'], cwd=root, env=env, check=True)
         finally:
             peer.terminate()

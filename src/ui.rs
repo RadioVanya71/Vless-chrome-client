@@ -127,6 +127,19 @@ impl App {
     }
 
     fn navigation(&mut self, ctx: &egui::Context, state: &State) {
+        if ctx.screen_rect().width() < 820.0 {
+            egui::TopBottomPanel::top("compact-navigation").show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for page in Page::ALL {
+                        if ui.selectable_label(self.page == page, page.label()).clicked() {
+                            self.page = page;
+                            self.notice = None;
+                        }
+                    }
+                });
+            });
+            return;
+        }
         egui::SidePanel::left("navigation")
             .exact_width(184.0)
             .resizable(false)
@@ -404,7 +417,8 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
     page_title(ui, "Подключение", "VLESS в отдельном профиле Google Chrome");
     let mut destination = None;
     card(ui, HERO, |ui| {
-        let color = if s.current.is_some() {
+        let confirmed = s.current.and_then(|id| s.quality.get(&id)).and_then(|q| q.current_ms);
+        let color = if s.current.is_some() && confirmed.is_some() {
             GOOD
         } else if s.desired {
             WARN
@@ -477,7 +491,7 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
         muted(
             ui,
             match s.config.mode {
-                Mode::Manual => "Используется сервер, выбранный в списке.",
+                Mode::Manual => "Chrome использует выбранный профиль даже при ошибке проверки сайта.",
                 Mode::Automatic => "Клиент переключается между серверами, отмеченными в списке.",
                 Mode::Backup => {
                     "Переключение только при отказе. Отметьте основной сервер и резервные."
@@ -501,6 +515,42 @@ fn score(quality: Option<&Quality>) -> f64 {
     quality.map_or(f64::INFINITY, Quality::score)
 }
 
+struct ServerColumns {
+    primary: egui::Rect,
+    name: egui::Rect,
+    status: egui::Rect,
+    auto: egui::Rect,
+}
+
+impl ServerColumns {
+    fn new(row: egui::Rect) -> Self {
+        let cell = |left, right| {
+            egui::Rect::from_min_max(
+                egui::pos2(left, row.top()),
+                egui::pos2(right, row.bottom()),
+            )
+        };
+        let end = row.right() - 10.0;
+        let status = end - if row.width() < 490.0 { 125.0 } else { 165.0 };
+        Self {
+            primary: cell(row.left() + 6.0, row.left() + 32.0),
+            name: cell(row.left() + 38.0, status - 8.0),
+            status: cell(status, end - 38.0),
+            auto: cell(end - 29.0, end),
+        }
+    }
+}
+
+fn row_label(ui: &mut egui::Ui, rect: egui::Rect, text: RichText) -> egui::Response {
+    let mut cell = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    cell.set_clip_rect(rect.intersect(ui.clip_rect()));
+    cell.add(egui::Label::new(text).truncate().sense(egui::Sense::click()))
+}
+
 fn servers(
     ui: &mut egui::Ui,
     s: &mut State,
@@ -508,6 +558,7 @@ fn servers(
     sort: &mut Sort,
     details: &mut Option<uuid::Uuid>,
 ) -> bool {
+    ui.set_max_width(ui.available_width().min(860.0));
     let total = s.config.servers.len();
     let unavailable = s.config.unavailable_profiles.len();
     let profile_count = total + unavailable;
@@ -539,7 +590,7 @@ fn servers(
         }
         if s.probing {
             ui.spinner();
-            muted(ui, "Проверяем серверы…");
+            muted(ui, format!("Осталось: {}", s.pending_checks.len()));
         }
     });
     let mut ids: Vec<usize> = (0..total).collect();
@@ -554,16 +605,29 @@ fn servers(
             Sort::Stability => score(qa).total_cmp(&score(qb)),
         }
     });
-    muted(
-        ui,
-        "Кружок выбирает основной сервер. Нажмите название для подробностей.",
-    );
-    ui.spacing_mut().item_spacing.y = 2.0;
-    ui.spacing_mut().interact_size.y = 24.0;
-    let name_width = (ui.available_width() - 232.0).max(85.0);
+    ui.add_space(5.0);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let width = ui.available_width();
+    let compact = width < 490.0;
+    let (header, _) = ui.allocate_exact_size(egui::vec2(width, 27.0), egui::Sense::hover());
+    let columns = ServerColumns::new(header);
+    ui.painter().rect_filled(header, 4.0, HERO);
+    for (x, label) in [
+        (columns.name.left(), "Сервер"),
+        (columns.status.left(), "Проверка"),
+        (columns.auto.left(), "Авто"),
+    ] {
+        ui.painter().text(
+            egui::pos2(x, header.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(12.0),
+            MUTED,
+        );
+    }
     let unchecked = Quality::default();
     let mut remove = None;
-    for index in ids {
+    for (position, index) in ids.into_iter().enumerate() {
         let server = &mut s.config.servers[index];
         let q = s.quality.get(&server.id).unwrap_or(&unchecked);
         let active = s.current == Some(server.id);
@@ -573,46 +637,63 @@ fn servers(
             None if q.last_check.is_some() => ERROR,
             None => MUTED,
         };
-        let result = match (q.current_ms, q.last_check) {
-            (Some(value), _) => ms(Some(value)),
-            (None, Some(_)) => "Ошибка пробы".into(),
-            _ => "Не проверен".into(),
+        let pending = s.pending_checks.contains(&server.id);
+        let (result, color) = if pending {
+            ("В очереди…".into(), MUTED)
+        } else if let Some(value) = q.current_ms {
+            (ms(Some(value)), color)
+        } else if let Some(reason) = &q.last_error {
+            (crate::health::short_reason(reason).into(), color)
+        } else {
+            ("—".into(), MUTED)
         };
         ui.push_id(server.id, |ui| {
-            ui.horizontal(|ui| {
-                if ui
-                    .radio(s.config.primary == Some(server.id), "")
-                    .on_hover_text("Выбрать основным")
-                    .clicked()
-                {
-                    s.config.primary = Some(server.id);
-                    cmds.push(Command::Save);
-                }
-                let name = RichText::new(server.label()).color(if active { GOOD } else { TEXT });
-                let label = egui::Label::new(name)
-                    .truncate()
-                    .sense(egui::Sense::click());
-                if ui
-                    .add_sized([name_width, 24.0], label)
-                    .on_hover_text(format!("{}:{}", server.host, server.port))
-                    .clicked()
-                {
-                    *details = (Some(server.id) != *details).then_some(server.id);
-                }
-                status_dot(ui, color);
-                ui.add_sized(
-                    [100.0, 24.0],
-                    egui::Label::new(RichText::new(result).color(color)),
-                )
-                .on_hover_text(q.last_error.as_deref().unwrap_or("HTTPS через VLESS"));
-                if ui
-                    .checkbox(&mut server.auto, "Авто")
-                    .on_hover_text("Участвует в автопереключении")
-                    .changed()
-                {
-                    cmds.push(Command::Save);
-                }
-            });
+            let (row, _) = ui.allocate_exact_size(
+                egui::vec2(width, if compact { 28.0 } else { 30.0 }),
+                egui::Sense::hover(),
+            );
+            let cols = ServerColumns::new(row);
+            let primary = s.config.primary == Some(server.id);
+            let hovered = ui.rect_contains_pointer(row);
+            let fill = if primary || hovered {
+                ACTIVE_NAV
+            } else if position % 2 == 0 {
+                SURFACE
+            } else {
+                RAIL
+            };
+            ui.painter().rect_filled(row, 0.0, fill);
+            if primary {
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(row.min, egui::vec2(3.0, row.height())),
+                    0.0,
+                    ACCENT,
+                );
+            }
+            let radio = ui.put(cols.primary, egui::RadioButton::new(primary, ""));
+            if radio.on_hover_text("Выбрать основным").clicked() {
+                s.config.primary = Some(server.id);
+                cmds.push(Command::Save);
+            }
+            let name = RichText::new(server.label()).color(if active { GOOD } else { TEXT });
+            let name_hit = row_label(ui, cols.name, name);
+            if name_hit.on_hover_text(server.label()).clicked() {
+                *details = (Some(server.id) != *details).then_some(server.id);
+            }
+            let hint = q.last_error.as_deref().unwrap_or("HTTPS через VLESS");
+            if row_label(ui, cols.status, RichText::new(result).size(13.0).color(color))
+                .on_hover_text(hint)
+                .clicked()
+            {
+                *details = (Some(server.id) != *details).then_some(server.id);
+            }
+            if ui
+                .put(cols.auto, egui::Checkbox::without_text(&mut server.auto))
+                .on_hover_text("Участвует в автопереключении")
+                .changed()
+            {
+                cmds.push(Command::Save);
+            }
             if *details == Some(server.id) {
                 card(ui, SURFACE, |ui| {
                     ui.label(format!(
@@ -797,6 +878,34 @@ fn journal(ui: &mut egui::Ui, s: &State) {
 mod tests {
     use super::*;
     use crate::{model::Config, subscription::parse_link};
+
+    #[test]
+    fn row_cells_shrink_with_the_window_and_keep_names_left_aligned() {
+        let ctx = egui::Context::default();
+        for width in [1500.0, 440.0, 620.0] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 500.0),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let (row, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width().min(860.0), 30.0),
+                        egui::Sense::hover(),
+                    );
+                    let cols = ServerColumns::new(row);
+                    let name = row_label(ui, cols.name, RichText::new("SMART-Канада"));
+                    assert!(name.rect.left() - row.left() <= 40.0);
+                    assert!(name.rect.right() < cols.status.left());
+                    assert!(cols.status.right() < cols.auto.left());
+                    assert!(cols.auto.right() <= ui.clip_rect().right());
+                });
+            });
+        }
+    }
 
     #[test]
     fn twelve_servers_fit_without_opening_details() {

@@ -78,3 +78,62 @@ async fn tls_verification_enforced() {
     assert!(client.get("https://example.com").send().await.is_err());
     core.stop().await;
 }
+
+#[tokio::test]
+#[ignore = "requires scripts/e2e.py"]
+async fn manual_route_survives_an_untrusted_probe_site() {
+    use std::sync::{Arc, Mutex};
+    use vless_chrome_client::{
+        failover::{self, Command},
+        model::{Config, Mode, Settings, State},
+    };
+
+    let path = PathBuf::from(std::env::var_os("XRAY_BINARY").unwrap());
+    let target = std::env::var("VLESS_TEST_TARGET").unwrap();
+    let server = parse_link(&std::env::var("VLESS_TEST_URI").unwrap()).unwrap();
+    let id = server.id;
+    let settings = Settings {
+        launch_chrome: false,
+        probe_url: target.clone(),
+        ..Settings::default()
+    };
+    let config = Config {
+        servers: vec![server],
+        primary: Some(id),
+        mode: Mode::Manual,
+        settings,
+        ..Config::default()
+    };
+    let state = Arc::new(Mutex::new(State::new(config)));
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    let worker = tokio::spawn(failover::run(state.clone(), rx, std::env::temp_dir(), path));
+    tx.send(Command::Connect).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            let ready = {
+                let s = state.lock().unwrap();
+                s.current == Some(id) && s.quality.get(&id).is_some_and(|q| q.last_error.is_some())
+            };
+            if ready {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("a failed HTTPS test must leave the manual route available");
+
+    let pem = std::fs::read(std::env::var_os("VLESS_TEST_CA").unwrap()).unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .proxy(reqwest::Proxy::all(format!("socks5h://127.0.0.1:{}", proxy::PORT)).unwrap())
+        .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
+        .pool_max_idle_per_host(0)
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap();
+    assert_eq!(client.get(&target).send().await.unwrap().status(), 204);
+    tx.send(Command::Shutdown).await.unwrap();
+    worker.await.unwrap();
+    assert!(client.get(&target).send().await.is_err());
+}

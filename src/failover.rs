@@ -83,6 +83,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
         s.status = "Нужен Xray 26.11.9 рядом с приложением".into();
         s.event("Ядро отсутствует или версия не совпадает");
     }
+    let mut previous_mode = state.lock().unwrap().config.mode;
     let mut active: Option<(Server, Core)> = None;
     let mut switching: Option<(Server, JoinHandle<anyhow::Result<Core>>)> = None;
     let mut round: Option<JoinHandle<()>> = None;
@@ -131,6 +132,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                 s.desired = false;
                 s.current = None;
                 s.probing = false;
+                s.pending_checks.clear();
                 s.status = "Отключено: проксируемый трафик заблокирован".into();
                 s.event("Отключено пользователем");
             }
@@ -297,7 +299,9 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                 s.id == server.id && s.same_endpoint(server) && (cfg.mode == Mode::Manual || s.auto)
             })
         };
-        if active.as_ref().is_some_and(|(s, _)| !allowed(s)) {
+        let leaving_manual = previous_mode == Mode::Manual && cfg.mode != Mode::Manual;
+        previous_mode = cfg.mode;
+        if active.as_ref().is_some_and(|(s, _)| !allowed(s) || leaving_manual) {
             close_route(&route_tx);
             if let Some((_, mut c)) = active.take() {
                 c.stop().await;
@@ -308,12 +312,15 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
             next_check = Instant::now();
         }
         if switching.as_ref().is_some_and(|(s, _)| {
-            !allowed(s) || (cfg.mode == Mode::Manual && cfg.primary != Some(s.id))
+            leaving_manual || !allowed(s) || (cfg.mode == Mode::Manual && cfg.primary != Some(s.id))
         }) {
             let (_, j) = switching.take().unwrap();
             j.abort();
         }
         while let Ok((e, (id, ms, checked_at))) = sample_rx.try_recv() {
+            if e == epoch {
+                state.lock().unwrap().pending_checks.remove(&id);
+            }
             if e == epoch
                 && cfg.servers.iter().any(|s| s.id == id)
                 && active.as_ref().is_none_or(|(s, _)| s.id != id)
@@ -330,16 +337,22 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
             let result = j.await.unwrap_or_else(|_| Err("Проверка прервана".into()));
             let failed = result.is_err();
             if active.as_ref().is_some_and(|(s, _)| s.id == id) {
-                state
-                    .lock()
-                    .unwrap()
-                    .quality
+                let mut s = state.lock().unwrap();
+                if cfg.mode == Mode::Manual {
+                    s.status = if failed {
+                        "Ручной профиль включён · ошибка HTTPS"
+                    } else {
+                        "Подключено · HTTPS проверен"
+                    }
+                    .into();
+                }
+                s.quality
                     .entry(id)
                     .or_default()
                     .record_probe(result, now, &cfg.settings);
             }
             next_active = Instant::now()
-                + Duration::from_secs(if failed {
+                + Duration::from_secs(if failed && cfg.mode != Mode::Manual {
                     2
                 } else {
                     cfg.settings.interval_secs
@@ -347,7 +360,9 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
         }
         if round.as_ref().is_some_and(|j| j.is_finished()) {
             let _ = round.take().unwrap().await;
-            state.lock().unwrap().probing = false;
+            let mut s = state.lock().unwrap();
+            s.probing = false;
+            s.pending_checks.clear();
             next_check = Instant::now() + Duration::from_secs(cfg.settings.interval_secs);
         }
         if round.is_none()
@@ -371,7 +386,12 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                         let mut s = state.lock().unwrap();
                         s.current = Some(server.id);
                         s.last_switch = Some(now);
-                        s.status = "Подключено".into();
+                        s.status = if cfg.mode == Mode::Manual {
+                            "Ручной профиль включён · проверяем HTTPS"
+                        } else {
+                            "Подключено"
+                        }
+                        .into();
                         s.event("Соединение установлено; старые потоки могли оборваться");
                     }
                     active = Some((server, core));
@@ -405,8 +425,10 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
         }
         let desired = state.lock().unwrap().desired;
         if desired && core_ok && switching.is_none() {
+            let mut core_exited = false;
             if let Some((server, core)) = active.as_mut() {
                 if !core.alive() {
+                    core_exited = true;
                     close_route(&route_tx);
                     let mut s = state.lock().unwrap();
                     s.quality.entry(server.id).or_default().failure_streak =
@@ -426,7 +448,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                     .and_then(|id| s.quality.get(&id))
                     .is_some_and(|q| q.failure_streak >= cfg.settings.bad_checks)
             };
-            if offline || choice != current {
+            if core_exited || (cfg.mode != Mode::Manual && offline) || choice != current {
                 if current.is_some() {
                     event(
                         &state,
@@ -460,16 +482,15 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                     if !cooled {
                         let path = path.clone();
                         let settings = cfg.settings.clone();
+                        let manual = cfg.mode == Mode::Manual;
                         let target = server.clone();
                         let limiter = limiter.clone();
                         switching = Some((
                             server,
                             tokio::spawn(async move {
                                 let _permit = limiter.acquire_owned().await?;
-                                let mut core = Core::start(&path, &target).await.map_err(|_| {
-                                    anyhow::anyhow!("Не удалось запустить профиль в Xray")
-                                })?;
-                                if health::probe(&core.endpoint, &settings).await.is_err() {
+                                let mut core = Core::start(&path, &target).await?;
+                                if !manual && health::probe(&core.endpoint, &settings).await.is_err() {
                                     tokio::time::sleep(Duration::from_millis(300)).await;
                                     if let Err(reason) =
                                         health::probe(&core.endpoint, &settings).await
@@ -538,6 +559,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
             force_all = false;
             next_check = Instant::now() + Duration::from_secs(cfg.settings.interval_secs);
             if !servers.is_empty() {
+                state.lock().unwrap().pending_checks = servers.iter().map(|s| s.id).collect();
                 round = Some(tokio::spawn(health::round(
                     path.clone(),
                     servers,

@@ -33,6 +33,12 @@ jobs:
           $env:XRAY_BINARY = (Resolve-Path runtime/xray.exe).Path
           cargo test --locked --test xray -- --ignored
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Windows end-to-end health and browser route
+        shell: pwsh
+        run: |
+          $env:XRAY_BINARY = (Resolve-Path runtime/xray.exe).Path
+          python scripts/e2e.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build portable application
         shell: pwsh
         run: ./scripts/build-portable.ps1

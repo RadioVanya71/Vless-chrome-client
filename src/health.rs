@@ -17,6 +17,14 @@ const BACKUP_PROBE: &str = "https://cp.cloudflare.com/generate_204";
 pub type Measurement = std::result::Result<f64, String>;
 pub type Sample = (Uuid, Measurement, u64);
 pub async fn probe(ep: &Endpoint, s: &Settings) -> Result<f64> {
+    probe_with_client(ep, s, reqwest::Client::builder()).await
+}
+
+async fn probe_with_client(
+    ep: &Endpoint,
+    s: &Settings,
+    builder: reqwest::ClientBuilder,
+) -> Result<f64> {
     let url = url::Url::parse(s.probe_url.trim())
         .map_err(|_| anyhow::anyhow!("Неверный URL проверки"))?;
     ensure!(
@@ -26,7 +34,7 @@ pub async fn probe(ep: &Endpoint, s: &Settings) -> Result<f64> {
     let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{}", ep.port))
         .map_err(|_| anyhow::anyhow!("Не удалось настроить локальный SOCKS5"))?
         .basic_auth(&ep.username, &ep.password);
-    let client = reqwest::Client::builder()
+    let client = builder
         .no_proxy()
         .proxy(proxy)
         .redirect(reqwest::redirect::Policy::none())
@@ -76,6 +84,45 @@ async fn request(client: &reqwest::Client, url: &str, check_page: bool) -> Resul
     }
     Ok(started.elapsed().as_secs_f64() * 1000.0)
 }
+/// Only the configured VLESS peer is contacted here. The website is always probed over SOCKS.
+async fn peer_diagnostic(server: &Server) -> &'static str {
+    let connect = async {
+        let addresses = tokio::net::lookup_host((server.host.as_str(), server.port))
+            .await
+            .map_err(|_| "DNS сервера недоступен")?
+            .collect::<Vec<_>>();
+        if addresses.is_empty() {
+            return Err("DNS сервера недоступен");
+        }
+        tokio::net::TcpStream::connect(addresses.as_slice())
+            .await
+            .map(|_| "TCP доступен")
+            .map_err(|_| "TCP-порт недоступен")
+    };
+    match tokio::time::timeout(Duration::from_secs(3), connect).await {
+        Ok(Ok(stage)) | Ok(Err(stage)) => stage,
+        Err(_) => "Таймаут DNS/TCP",
+    }
+}
+
+pub fn short_reason(reason: &str) -> &'static str {
+    if reason.starts_with("TCP доступен") {
+        "TCP есть · HTTPS ×"
+    } else if reason.starts_with("DNS сервера") {
+        "Ошибка DNS"
+    } else if reason.starts_with("TCP-порт") {
+        "Нет TCP"
+    } else if reason.starts_with("Таймаут") || reason.contains("время ожидания") {
+        "Таймаут"
+    } else if reason.contains("Xray") {
+        "Сбой Xray"
+    } else if reason.contains("HTTP ") {
+        "Ответ сайта"
+    } else {
+        "Сбой HTTPS"
+    }
+}
+
 /// Samples are delivered incrementally, not after the slowest server finishes.
 pub async fn round(
     path: PathBuf,
@@ -93,14 +140,18 @@ pub async fn round(
         async move {
             let _permit = limiter.acquire_owned().await.ok();
             let work = async {
-                let mut core = Core::start(&path, &s)
-                    .await
-                    .map_err(|_| anyhow::anyhow!("Не удалось запустить профиль в Xray"))?;
+                let mut core = Core::start(&path, &s).await?;
                 let result = probe(&core.endpoint, &settings).await;
                 core.stop().await;
-                result
+                match result {
+                    Ok(ms) => Ok(ms),
+                    Err(reason) => {
+                        let stage = peer_diagnostic(&s).await;
+                        Err(anyhow::anyhow!("{stage}. HTTPS через профиль: {reason}"))
+                    }
+                }
             };
-            let budget = Duration::from_secs(2 * settings.timeout_secs + 18);
+            let budget = Duration::from_secs(2 * settings.timeout_secs + 22);
             let result = match tokio::time::timeout(budget, work).await {
                 Ok(result) => result.map_err(|err| err.to_string()),
                 Err(_) => Err("Истекло время запуска и проверки профиля".into()),
@@ -138,6 +189,29 @@ mod tests {
             stream.write_all(reply.as_bytes()).await.unwrap();
         });
         format!("http://{address}/")
+    }
+
+    #[tokio::test]
+    #[ignore = "requires scripts/e2e.py"]
+    async fn production_probe_through_private_socks() {
+        let xray = PathBuf::from(std::env::var_os("XRAY_BINARY").unwrap());
+        let pem = std::fs::read(std::env::var_os("VLESS_TEST_CA").unwrap()).unwrap();
+        let settings = Settings {
+            probe_url: std::env::var("VLESS_TEST_TARGET").unwrap(),
+            ..Settings::default()
+        };
+        for var in ["VLESS_TEST_URI", "VLESS_TEST_VISION_URI"] {
+            let server = crate::subscription::parse_link(&std::env::var(var).unwrap()).unwrap();
+            let mut core = Core::start(&xray, &server).await.unwrap();
+            let trusted = reqwest::Client::builder()
+                .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap());
+            assert!(probe(&core.endpoint, &settings).await.is_err());
+            probe_with_client(&core.endpoint, &settings, trusted)
+                .await
+                .expect("production health path must receive 204 over authenticated SOCKS");
+            assert_eq!(peer_diagnostic(&server).await, "TCP доступен");
+            core.stop().await;
+        }
     }
 
     #[tokio::test]
