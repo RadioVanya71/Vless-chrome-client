@@ -554,7 +554,10 @@ fn servers(
             Sort::Stability => score(qa).total_cmp(&score(qb)),
         }
     });
-    muted(ui, "Кружок выбирает основной сервер. Нажмите название для подробностей.");
+    muted(
+        ui,
+        "Кружок выбирает основной сервер. Нажмите название для подробностей.",
+    );
     ui.spacing_mut().item_spacing.y = 2.0;
     ui.spacing_mut().interact_size.y = 24.0;
     let name_width = (ui.available_width() - 232.0).max(85.0);
@@ -586,7 +589,9 @@ fn servers(
                     cmds.push(Command::Save);
                 }
                 let name = RichText::new(server.label()).color(if active { GOOD } else { TEXT });
-                let label = egui::Label::new(name).truncate().sense(egui::Sense::click());
+                let label = egui::Label::new(name)
+                    .truncate()
+                    .sense(egui::Sense::click());
                 if ui
                     .add_sized([name_width, 24.0], label)
                     .on_hover_text(format!("{}:{}", server.host, server.port))
@@ -629,7 +634,10 @@ fn servers(
                             100.0 * q.error_rate()
                         ),
                     );
-                    muted(ui, format!("Последняя успешная проверка: {}", age(q.last_success)));
+                    muted(
+                        ui,
+                        format!("Последняя успешная проверка: {}", age(q.last_success)),
+                    );
                     let cooldown = q.cooldown_until.saturating_sub(model::now());
                     if cooldown > 0 {
                         ui.colored_label(WARN, format!("Пауза после ошибки: ещё {cooldown} с"));
@@ -751,7 +759,12 @@ fn settings(ui: &mut egui::Ui, c: &mut Settings, cmds: &mut Vec<Command>) {
                     0..=168
                 );
             });
-        muted(ui, "HTTPS-проверка через сервер, ожидается HTTP 204. Для стандартного адреса есть резервный.");
+        ui.checkbox(&mut c.check_page, "Проверять загрузку своего сайта");
+        if c.check_page {
+            muted(ui, "Конечный HTTPS-адрес страницы без перенаправлений.");
+        } else {
+            muted(ui, "HTTPS-проба 204. У стандартного адреса есть резервный.");
+        }
         ui.add(egui::TextEdit::singleline(&mut c.probe_url).desired_width(f32::INFINITY));
     });
     if ui.add(action("Сохранить настройки")).clicked() {
@@ -814,6 +827,6 @@ mod tests {
                 });
             });
         });
-        assert!(height > 200.0 && height < 560.0, "list height {height}");
+        assert!((200.0..560.0).contains(&height), "list height {height}");
     }
 }

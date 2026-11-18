@@ -466,12 +466,14 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                             server,
                             tokio::spawn(async move {
                                 let _permit = limiter.acquire_owned().await?;
-                                let mut core = Core::start(&path, &target)
-                                    .await
-                                    .map_err(|_| anyhow::anyhow!("Не удалось запустить профиль в Xray"))?;
+                                let mut core = Core::start(&path, &target).await.map_err(|_| {
+                                    anyhow::anyhow!("Не удалось запустить профиль в Xray")
+                                })?;
                                 if health::probe(&core.endpoint, &settings).await.is_err() {
                                     tokio::time::sleep(Duration::from_millis(300)).await;
-                                    if let Err(reason) = health::probe(&core.endpoint, &settings).await {
+                                    if let Err(reason) =
+                                        health::probe(&core.endpoint, &settings).await
+                                    {
                                         core.stop().await;
                                         return Err(reason);
                                     }
@@ -500,7 +502,9 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                     server.id,
                     tokio::spawn(async move {
                         let _permit = limiter.acquire_owned().await.ok();
-                        health::probe(&ep, &settings).await.map_err(|e| e.to_string())
+                        health::probe(&ep, &settings)
+                            .await
+                            .map_err(|e| e.to_string())
                     }),
                 ));
             }

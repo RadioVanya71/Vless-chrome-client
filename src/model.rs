@@ -85,6 +85,7 @@ pub struct Settings {
     pub subscription_hours: u64,
     pub launch_chrome: bool,
     pub probe_url: String,
+    pub check_page: bool,
     pub chrome_path: String,
 }
 impl Default for Settings {
@@ -101,6 +102,7 @@ impl Default for Settings {
             subscription_hours: 24,
             launch_chrome: false,
             probe_url: crate::health::DEFAULT_PROBE.into(),
+            check_page: false,
             chrome_path: String::new(),
         }
     }
