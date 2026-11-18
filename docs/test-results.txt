@@ -1,0 +1,129 @@
+Actual repeated validation outputs, 2026-11-17
+
+===== clippy-linux.log =====
+    Checking vless-chrome-client v0.1.0 (vless-chrome-client)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.64s
+
+===== clippy-windows.log =====
+    Checking vless-chrome-client v0.1.0 (vless-chrome-client)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.79s
+
+===== test.log =====
+   Compiling vless-chrome-client v0.1.0 (vless-chrome-client)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.48s
+     Running unittests src/lib.rs (vless-chrome-client/target/debug/build/vless-chrome-client/db1f2a22ccd1675e/out/vless_chrome_client-db1f2a22ccd1675e)
+
+running 1 test
+test chrome::tests::no_direct_fallback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (vless-chrome-client/target/debug/build/vless-chrome-client/c4bfd00ccb50f150/out/vless_chrome_client-c4bfd00ccb50f150)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/e2e.rs (vless-chrome-client/target/debug/build/vless-chrome-client/b1ffc5874a4ce2af/out/e2e-b1ffc5874a4ce2af)
+
+running 2 tests
+test reality_and_vision_through_gateway ... ignored, requires local TLS/Xray peers: scripts/e2e.py
+test tls_verification_enforced ... ignored, requires local TLS peer: scripts/e2e.py
+
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/proxy.rs (vless-chrome-client/target/debug/build/vless-chrome-client/d4ed18d92b28734c/out/proxy-d4ed18d92b28734c)
+
+running 3 tests
+test disconnected_rejects_connect ... ok
+test udp_rejected ... ok
+test remote_dns_preserved_and_switch_closes_stream ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/selection.rs (vless-chrome-client/target/debug/build/vless-chrome-client/d8cadc54c4ff54bb/out/selection-d8cadc54c4ff54bb)
+
+running 19 tests
+test all_fail_no_direct ... ok
+test backup_ignores_latency ... ok
+test auto_never_uses_unmarked ... ok
+test cooldown_excludes_best ... ok
+test backup_prefers_primary ... ok
+test dwell_prevents_flapping ... ok
+test error_rate_penalizes_score ... ok
+test ewma_and_bounded_window ... ok
+test failed_switch_penalty ... ok
+test every_opt_in_subset_is_enforced ... ok
+test improvement_requires_thirty_percent ... ok
+test no_candidate_preserves_slow_connection ... ok
+test outage_bypasses_dwell ... ok
+test recovery_after_cooldown ... ok
+test manual_no_alternative ... ok
+test repeated_high_ping_switches ... ok
+test single_spike_does_not_switch ... ok
+test unchecking_current_revokes_it ... ok
+test stale_results_excluded ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/subscription.rs (vless-chrome-client/target/debug/build/vless-chrome-client/ebfdfa7f085300e4/out/subscription-ebfdfa7f085300e4)
+
+running 16 tests
+test arbitrary_config_rejected ... ok
+test base64_dedup ... ok
+test changed_endpoint_revokes_opt_in ... ok
+test duplicate_rejected ... ok
+test direct ... ok
+test ipv6_and_path ... ok
+test insecure_rejected ... ok
+test json_links ... ok
+test no_direct_or_insecure_route ... ok
+test plaintext_rejected ... ok
+test reality_key_rejected ... ok
+test refresh_preserves_opt_in ... ok
+test transport_rejected ... ok
+test secret_not_in_errors ... ok
+test vision_ws_rejected ... ok
+test unknown_rejected ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/xray.rs (vless-chrome-client/target/debug/build/vless-chrome-client/91b384a94b435871/out/xray-91b384a94b435871)
+
+running 1 test
+test supported_configs_and_core_lifecycle ... ignored, requires XRAY_BINARY pinned binary
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests vless_chrome_client
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+===== xray-test.log =====
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s
+     Running tests/xray.rs (vless-chrome-client/target/debug/build/vless-chrome-client/91b384a94b435871/out/xray-91b384a94b435871)
+
+running 1 test
+test supported_configs_and_core_lifecycle ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.90s
+
+
+===== e2e-test.log =====
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.23s
+     Running tests/e2e.rs (target/debug/build/vless-chrome-client/b1ffc5874a4ce2af/out/e2e-b1ffc5874a4ce2af)
+
+running 2 tests
+test reality_and_vision_through_gateway ... ok
+test tls_verification_enforced ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.17s
+
+
+===== build-windows.log =====
+   Compiling vless-chrome-client v0.1.0 (vless-chrome-client)
+    Finished `release` profile [optimized] target(s) in 27.98s
+

@@ -1,0 +1,80 @@
+//! Controlled peers are prepared by scripts/e2e.py. No provider subscription needed.
+use std::{path::PathBuf, time::Duration};
+use tokio::{net::TcpListener, sync::watch};
+use vless_chrome_client::{
+    protocol::Core,
+    proxy::{self, Route},
+    subscription::parse_link,
+};
+#[tokio::test]
+#[ignore = "requires local TLS/Xray peers: scripts/e2e.py"]
+async fn reality_and_vision_through_gateway() {
+    let path = PathBuf::from(std::env::var_os("XRAY_BINARY").unwrap());
+    let ca = std::fs::read(std::env::var_os("VLESS_TEST_CA").unwrap()).unwrap();
+    let target = std::env::var("VLESS_TEST_TARGET").unwrap();
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (tx, rx) = watch::channel(Route::default());
+    let (stop, srx) = watch::channel(false);
+    let gateway = tokio::spawn(proxy::serve(l, rx, srx));
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .proxy(reqwest::Proxy::all(format!("socks5h://127.0.0.1:{port}")).unwrap())
+        .add_root_certificate(reqwest::Certificate::from_pem(&ca).unwrap())
+        .pool_max_idle_per_host(0)
+        .timeout(Duration::from_secs(15))
+        .build()
+        .unwrap();
+    assert!(client.get(&target).send().await.is_err());
+    let mut previous: Option<Core> = None;
+    for (i, key) in ["VLESS_TEST_URI", "VLESS_TEST_VISION_URI"]
+        .iter()
+        .enumerate()
+    {
+        let s = parse_link(&std::env::var(key).unwrap()).unwrap();
+        let core = Core::start(&path, &s).await.unwrap();
+        tx.send_replace(Route {
+            endpoint: Some(core.endpoint.clone()),
+            generation: i as u64 + 1,
+        });
+        if let Some(mut old) = previous.take() {
+            old.stop().await;
+        }
+        let r = client
+            .get(&target)
+            .send()
+            .await
+            .expect("REALITY/Vision tunnel must reach TLS target");
+        assert_eq!(r.status().as_u16(), 204);
+        previous = Some(core);
+    }
+    tx.send_replace(Route {
+        endpoint: None,
+        generation: 10,
+    });
+    assert!(client.get(&target).send().await.is_err());
+    if let Some(mut c) = previous {
+        c.stop().await;
+    }
+    stop.send(true).unwrap();
+    gateway.await.unwrap().unwrap();
+}
+#[tokio::test]
+#[ignore = "requires local TLS peer: scripts/e2e.py"]
+async fn tls_verification_enforced() {
+    let path = PathBuf::from(std::env::var_os("XRAY_BINARY").unwrap());
+    let s = parse_link(&std::env::var("VLESS_TEST_UNTRUSTED_URI").unwrap()).unwrap();
+    let mut core = Core::start(&path, &s).await.unwrap();
+    let ep = &core.endpoint;
+    let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{}", ep.port))
+        .unwrap()
+        .basic_auth(&ep.username, &ep.password);
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .proxy(proxy)
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    assert!(client.get("https://example.com").send().await.is_err());
+    core.stop().await;
+}

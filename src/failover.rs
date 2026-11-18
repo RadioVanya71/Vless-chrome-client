@@ -1,0 +1,512 @@
+//! One async owner of cores, probes and subscription updates. UI never blocks on network I/O.
+use crate::{
+    chrome, config, health,
+    model::{self, Mode, Server, State, Subscription},
+    protocol::{self, Core},
+    proxy::{self, Route},
+    selection, subscription,
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{
+    sync::{mpsc, watch, Semaphore},
+    task::JoinHandle,
+};
+use uuid::Uuid;
+pub type Shared = Arc<Mutex<State>>;
+pub enum Command {
+    Connect,
+    Disconnect,
+    CheckAll,
+    Import(String),
+    UpdateSubscriptions,
+    Save,
+    Chrome,
+    Shutdown,
+}
+type Import = JoinHandle<Vec<(Option<Subscription>, anyhow::Result<Vec<Server>>)>>;
+fn event(s: &Shared, text: &str) {
+    s.lock().unwrap().event(text);
+}
+fn save(s: &Shared, dir: &Path) {
+    let c = s.lock().unwrap().config.clone();
+    if config::save(dir, &c).is_err() {
+        event(
+            s,
+            "Не удалось сохранить DPAPI-настройки; изменения пока в памяти",
+        );
+    }
+}
+fn close_route(tx: &watch::Sender<Route>) {
+    let generation = tx.borrow().generation + 1;
+    tx.send_replace(Route {
+        endpoint: None,
+        generation,
+    });
+}
+fn abort<T>(job: &mut Option<JoinHandle<T>>) {
+    if let Some(j) = job.take() {
+        j.abort();
+    }
+}
+fn update(subs: Vec<Subscription>) -> Import {
+    tokio::spawn(async move {
+        let mut out = vec![];
+        for sub in subs {
+            let result = subscription::download(&sub.url).await;
+            out.push((Some(sub), result));
+        }
+        out
+    })
+}
+pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, path: PathBuf) {
+    let listener = match proxy::bind().await {
+        Ok(v) => v,
+        Err(_) => {
+            let mut s = state.lock().unwrap();
+            s.status = "Порт 10808 занят. Закройте другой экземпляр".into();
+            s.event("Локальный прокси не запущен");
+            return;
+        }
+    };
+    let (route_tx, route_rx) = watch::channel(Route::default());
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let proxy_task = tokio::spawn(proxy::serve(listener, route_rx, stop_rx));
+    state.lock().unwrap().proxy_ready = true;
+    let core_ok = protocol::check_version(&path).await.is_ok();
+    if !core_ok {
+        let mut s = state.lock().unwrap();
+        s.status = "Нужен Xray 26.11.9 рядом с приложением".into();
+        s.event("Ядро отсутствует или версия не совпадает");
+    }
+    let mut active: Option<(Server, Core)> = None;
+    let mut switching: Option<(Server, JoinHandle<anyhow::Result<Core>>)> = None;
+    let mut round: Option<JoinHandle<()>> = None;
+    let mut importer: Option<Import> = None;
+    let mut active_probe: Option<(Uuid, JoinHandle<Option<f64>>)> = None;
+    let mut next_check = Instant::now();
+    let mut next_active = Instant::now();
+    let mut force_all = false;
+    let mut chrome_started = false;
+    let mut limit = state.lock().unwrap().config.settings.concurrency;
+    let mut limiter = Arc::new(Semaphore::new(limit));
+    let (sample_tx, mut sample_rx) = mpsc::channel::<(u64, health::Sample)>(64);
+    let mut epoch = 0u64;
+    let mut ticker = tokio::time::interval(Duration::from_millis(200));
+    loop {
+        let cmd = tokio::select! {c=rx.recv()=>Some(c.unwrap_or(Command::Shutdown)),_=ticker.tick()=>None};
+        match cmd {
+            Some(Command::Shutdown) => break,
+            Some(Command::Connect) => {
+                let mut s = state.lock().unwrap();
+                if core_ok {
+                    s.desired = true;
+                    s.status = "Проверка подключения…".into();
+                    next_check = Instant::now();
+                } else {
+                    s.event("Проверьте наличие и версию Xray; затем перезапустите приложение");
+                }
+            }
+            Some(Command::Disconnect) => {
+                chrome_started = false;
+                force_all = false;
+                close_route(&route_tx);
+                abort(&mut round);
+                epoch += 1;
+                if let Some((_, j)) = active_probe.take() {
+                    j.abort();
+                }
+                if let Some((_, j)) = switching.take() {
+                    j.abort();
+                }
+                if let Some((_, mut c)) = active.take() {
+                    c.stop().await;
+                }
+                let mut s = state.lock().unwrap();
+                s.desired = false;
+                s.current = None;
+                s.probing = false;
+                s.status = "Отключено: проксируемый трафик заблокирован".into();
+                s.event("Отключено пользователем");
+            }
+            Some(Command::CheckAll) => {
+                if core_ok {
+                    force_all = true;
+                    next_check = Instant::now();
+                    next_active = Instant::now();
+                } else {
+                    event(&state, "Проверки требуют Xray 26.11.9");
+                }
+            }
+            Some(Command::Save) => {
+                state.lock().unwrap().config.settings.normalize();
+                save(&state, &dir);
+            }
+            Some(Command::Chrome) => {
+                let c = state.lock().unwrap().config.clone();
+                let connected = state.lock().unwrap().current.is_some();
+                if connected {
+                    if chrome::launch(&c.settings, &dir).is_ok() {
+                        chrome_started = true;
+                    } else {
+                        event(
+                            &state,
+                            "Chrome не запущен: проверьте путь и политики Windows",
+                        );
+                    }
+                } else {
+                    event(&state, "Сначала подключитесь");
+                }
+            }
+            Some(Command::Import(text)) if importer.is_none() => {
+                state.lock().unwrap().importing = true;
+                importer = Some(tokio::spawn(async move {
+                    let text = text.trim();
+                    if text.starts_with("https://") {
+                        let sub = Subscription {
+                            id: Uuid::new_v4(),
+                            name: "Подписка".into(),
+                            url: text.into(),
+                            last_attempt: model::now(),
+                            last_success: 0,
+                        };
+                        let result = subscription::download(text).await;
+                        vec![(Some(sub), result)]
+                    } else {
+                        vec![(None, subscription::parse(text))]
+                    }
+                }));
+            }
+            Some(Command::UpdateSubscriptions) if importer.is_none() => {
+                let subs = state.lock().unwrap().config.subscriptions.clone();
+                importer = Some(update(subs));
+                state.lock().unwrap().importing = true;
+            }
+            _ => {}
+        }
+        if proxy_task.is_finished() {
+            let mut s = state.lock().unwrap();
+            s.status = "Локальный прокси остановился".into();
+            s.desired = false;
+            break;
+        }
+        if importer.as_ref().is_some_and(|j| j.is_finished()) {
+            if let Ok(results) = importer.take().unwrap().await {
+                let mut s = state.lock().unwrap();
+                for (mut source, result) in results {
+                    if let Some(ref mut sub) = source {
+                        if let Some(old) = s.config.subscriptions.iter().find(|x| x.url == sub.url)
+                        {
+                            sub.id = old.id;
+                            sub.name = old.name.clone();
+                            sub.last_success = old.last_success;
+                        }
+                        sub.last_attempt = model::now();
+                        if result.is_ok() {
+                            sub.last_success = model::now();
+                        }
+                    }
+                    match result{Ok(servers)=>{subscription::merge(&mut s.config,servers,source.as_ref().map(|x|x.id));s.event("Список серверов обновлён");},Err(_)=>s.event("Импорт не выполнен: проверьте формат, параметры и доступность подписки")}
+                    if let Some(sub) = source {
+                        if let Some(old) =
+                            s.config.subscriptions.iter_mut().find(|x| x.id == sub.id)
+                        {
+                            *old = sub;
+                        } else if sub.last_success > 0 {
+                            s.config.subscriptions.push(sub);
+                        }
+                    }
+                }
+                s.importing = false;
+            } else {
+                state.lock().unwrap().importing = false;
+                event(&state, "Задача импорта завершилась с ошибкой");
+            }
+            save(&state, &dir);
+            next_check = Instant::now();
+        }
+        if importer.is_none() {
+            let due = {
+                let s = state.lock().unwrap();
+                let h = s.config.settings.subscription_hours;
+                s.config
+                    .subscriptions
+                    .iter()
+                    .filter(|x| h > 0 && model::now().saturating_sub(x.last_attempt) >= h * 3600)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            if !due.is_empty() {
+                importer = Some(update(due));
+                state.lock().unwrap().importing = true;
+            }
+        }
+        let cfg = state.lock().unwrap().config.clone();
+        let now = model::now();
+        let allowed = |server: &Server| {
+            cfg.servers.iter().any(|s| {
+                s.id == server.id && s.same_endpoint(server) && (cfg.mode == Mode::Manual || s.auto)
+            })
+        };
+        if active.as_ref().is_some_and(|(s, _)| !allowed(s)) {
+            close_route(&route_tx);
+            if let Some((_, mut c)) = active.take() {
+                c.stop().await;
+            }
+            let mut s = state.lock().unwrap();
+            s.current = None;
+            s.event("Текущий сервер исключён из разрешённого пула");
+            next_check = Instant::now();
+        }
+        if switching.as_ref().is_some_and(|(s, _)| {
+            !allowed(s) || (cfg.mode == Mode::Manual && cfg.primary != Some(s.id))
+        }) {
+            let (_, j) = switching.take().unwrap();
+            j.abort();
+        }
+        while let Ok((e, (id, ms, checked_at))) = sample_rx.try_recv() {
+            if e == epoch
+                && cfg.servers.iter().any(|s| s.id == id)
+                && active.as_ref().is_none_or(|(s, _)| s.id != id)
+            {
+                let mut s = state.lock().unwrap();
+                let q = s.quality.entry(id).or_default();
+                if q.last_check.is_none_or(|t| t <= checked_at) {
+                    q.record(ms, checked_at, &cfg.settings);
+                }
+            }
+        }
+        if active_probe.as_ref().is_some_and(|(_, j)| j.is_finished()) {
+            let (id, j) = active_probe.take().unwrap();
+            let ms = j.await.ok().flatten();
+            if active.as_ref().is_some_and(|(s, _)| s.id == id) {
+                state
+                    .lock()
+                    .unwrap()
+                    .quality
+                    .entry(id)
+                    .or_default()
+                    .record(ms, now, &cfg.settings);
+            }
+            next_active = Instant::now()
+                + Duration::from_secs(if ms.is_none() {
+                    2
+                } else {
+                    cfg.settings.interval_secs
+                });
+        }
+        if round.as_ref().is_some_and(|j| j.is_finished()) {
+            let _ = round.take().unwrap().await;
+            state.lock().unwrap().probing = false;
+            next_check = Instant::now() + Duration::from_secs(cfg.settings.interval_secs);
+        }
+        if round.is_none()
+            && active_probe.is_none()
+            && switching.is_none()
+            && cfg.settings.concurrency != limit
+        {
+            limit = cfg.settings.concurrency;
+            limiter = Arc::new(Semaphore::new(limit));
+        }
+        if switching.as_ref().is_some_and(|(_, j)| j.is_finished()) {
+            let (server, j) = switching.take().unwrap();
+            match j.await {
+                Ok(Ok(core)) => {
+                    let generation = route_tx.borrow().generation + 1;
+                    route_tx.send_replace(Route {
+                        endpoint: Some(core.endpoint.clone()),
+                        generation,
+                    });
+                    {
+                        let mut s = state.lock().unwrap();
+                        s.current = Some(server.id);
+                        s.last_switch = Some(now);
+                        s.status = "Подключено".into();
+                        s.event("Соединение установлено; старые потоки могли оборваться");
+                    }
+                    active = Some((server, core));
+                    next_active = Instant::now();
+                    if let Some((_, j)) = active_probe.take() {
+                        j.abort();
+                    }
+                    if cfg.settings.launch_chrome && !chrome_started {
+                        if chrome::launch(&cfg.settings, &dir).is_ok() {
+                            chrome_started = true;
+                        } else {
+                            event(&state, "Не удалось открыть Chrome автоматически");
+                        }
+                    }
+                }
+                _ => {
+                    let mut s = state.lock().unwrap();
+                    let q = s.quality.entry(server.id).or_default();
+                    q.failed_switches += 1;
+                    q.record(None, now, &cfg.settings);
+                    q.cooldown_until = now + cfg.settings.cooldown_secs;
+                    s.status = "Не удалось подключиться; поиск доступного сервера".into();
+                    s.event("Неудачное переключение; сервер в cooldown");
+                    next_check = Instant::now();
+                }
+            }
+        }
+        let desired = state.lock().unwrap().desired;
+        if desired && core_ok && switching.is_none() {
+            if let Some((server, core)) = active.as_mut() {
+                if !core.alive() {
+                    close_route(&route_tx);
+                    let mut s = state.lock().unwrap();
+                    s.quality.entry(server.id).or_default().failure_streak =
+                        cfg.settings.bad_checks;
+                    s.event("Процесс ядра завершился");
+                    next_check = Instant::now();
+                }
+            }
+            let choice = {
+                let s = state.lock().unwrap();
+                selection::choose(&cfg, &s.quality, s.current, s.last_switch, now)
+            };
+            let current = state.lock().unwrap().current;
+            let offline = {
+                let s = state.lock().unwrap();
+                current
+                    .and_then(|id| s.quality.get(&id))
+                    .is_some_and(|q| q.failure_streak >= cfg.settings.bad_checks)
+            };
+            if offline || choice != current {
+                if current.is_some() {
+                    event(
+                        &state,
+                        if offline {
+                            "Переключение: подтверждённая потеря соединения"
+                        } else if cfg.mode == Mode::Manual {
+                            "Переключение: выбор пользователя"
+                        } else {
+                            "Переключение: устойчивое превышение задержки"
+                        },
+                    );
+                }
+                close_route(&route_tx);
+                if let Some((_, mut c)) = active.take() {
+                    c.stop().await;
+                }
+                state.lock().unwrap().current = None;
+            }
+            let disconnected = state.lock().unwrap().current.is_none();
+            if disconnected {
+                let candidate = choice
+                    .and_then(|id| cfg.servers.iter().find(|s| s.id == id))
+                    .cloned();
+                if let Some(server) = candidate {
+                    let cooled = state
+                        .lock()
+                        .unwrap()
+                        .quality
+                        .get(&server.id)
+                        .is_some_and(|q| q.cooldown_until > now);
+                    if !cooled {
+                        let path = path.clone();
+                        let settings = cfg.settings.clone();
+                        let target = server.clone();
+                        let limiter = limiter.clone();
+                        switching = Some((
+                            server,
+                            tokio::spawn(async move {
+                                let _permit = limiter.acquire_owned().await?;
+                                let mut core = Core::start(&path, &target).await?;
+                                if health::probe(&core.endpoint, &settings).await.is_err() {
+                                    tokio::time::sleep(Duration::from_millis(300)).await;
+                                    if health::probe(&core.endpoint, &settings).await.is_ok() {
+                                        return Ok(core);
+                                    }
+                                    core.stop().await;
+                                    anyhow::bail!("Канал не прошёл проверку");
+                                }
+                                Ok(core)
+                            }),
+                        ));
+                        state.lock().unwrap().status =
+                            "Подключение и проверка доступа в интернет…".into();
+                    } else {
+                        state.lock().unwrap().status =
+                            "Сервер в cooldown; трафик заблокирован".into();
+                    }
+                } else {
+                    state.lock().unwrap().status =
+                        "Нет доступных разрешённых серверов; трафик заблокирован".into();
+                }
+            }
+        }
+        if let Some((server, core)) = active.as_ref() {
+            if active_probe.is_none() && Instant::now() >= next_active {
+                let ep = core.endpoint.clone();
+                let settings = cfg.settings.clone();
+                let limiter = limiter.clone();
+                active_probe = Some((
+                    server.id,
+                    tokio::spawn(async move {
+                        let _permit = limiter.acquire_owned().await.ok();
+                        health::probe(&ep, &settings).await.ok()
+                    }),
+                ));
+            }
+        }
+        if core_ok
+            && round.is_none()
+            && switching.is_none()
+            && Instant::now() >= next_check
+            && (desired || force_all)
+        {
+            let servers = cfg
+                .servers
+                .iter()
+                .filter(|s| {
+                    force_all
+                        || (cfg.mode == Mode::Manual && Some(s.id) == cfg.primary)
+                        || (cfg.mode != Mode::Manual && s.auto)
+                })
+                .filter(|s| active.as_ref().is_none_or(|(a, _)| a.id != s.id))
+                .filter(|s| {
+                    force_all
+                        || state
+                            .lock()
+                            .unwrap()
+                            .quality
+                            .get(&s.id)
+                            .is_none_or(|q| q.cooldown_until <= now)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            force_all = false;
+            next_check = Instant::now() + Duration::from_secs(cfg.settings.interval_secs);
+            if !servers.is_empty() {
+                round = Some(tokio::spawn(health::round(
+                    path.clone(),
+                    servers,
+                    cfg.settings.clone(),
+                    limiter.clone(),
+                    sample_tx.clone(),
+                    epoch,
+                )));
+                state.lock().unwrap().probing = true;
+            }
+        }
+    }
+    close_route(&route_tx);
+    abort(&mut round);
+    abort(&mut importer);
+    if let Some((_, j)) = active_probe.take() {
+        j.abort();
+    }
+    if let Some((_, j)) = switching.take() {
+        j.abort();
+    }
+    if let Some((_, mut c)) = active.take() {
+        c.stop().await;
+    }
+    let _ = stop_tx.send(true);
+    let _ = proxy_task.await;
+    state.lock().unwrap().proxy_ready = false;
+}

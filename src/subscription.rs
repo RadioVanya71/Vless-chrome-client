@@ -1,0 +1,277 @@
+//! Provider data is never passed through as arbitrary Xray configuration.
+use crate::model::{Config, Server};
+use anyhow::{bail, ensure, Result};
+use base64::{engine::general_purpose as b64, Engine};
+use futures_util::StreamExt;
+use percent_encoding::percent_decode_str;
+use std::{collections::HashMap, time::Duration};
+use url::Url;
+use uuid::Uuid;
+const LIMIT: usize = 2 * 1024 * 1024;
+pub fn parse_link(input: &str) -> Result<Server> {
+    ensure!(input.len() <= 16384, "Ссылка слишком длинная");
+    let u = Url::parse(input).map_err(|_| anyhow::anyhow!("Некорректная ссылка"))?;
+    ensure!(
+        u.scheme() == "vless" && u.password().is_none(),
+        "Ожидается VLESS-ссылка"
+    );
+    ensure!(
+        u.path().is_empty() || u.path() == "/",
+        "Неподдерживаемый путь ссылки"
+    );
+    let host = u
+        .host_str()
+        .ok_or_else(|| anyhow::anyhow!("Нет адреса сервера"))?
+        .trim_matches(['[', ']'])
+        .to_owned();
+    let port = u
+        .port()
+        .filter(|p| *p > 0)
+        .ok_or_else(|| anyhow::anyhow!("Нет порта"))?;
+    let user = Uuid::parse_str(u.username()).map_err(|_| anyhow::anyhow!("Неверный UUID"))?;
+    let mut q = HashMap::new();
+    for (k, v) in u.query_pairs() {
+        ensure!(!q.contains_key(k.as_ref()), "Повторяющийся параметр");
+        ensure!(
+            [
+                "type",
+                "security",
+                "encryption",
+                "sni",
+                "serverName",
+                "fp",
+                "pbk",
+                "sid",
+                "flow",
+                "path",
+                "host",
+                "serviceName",
+                "authority",
+                "mode",
+                "alpn",
+                "spx",
+                "pqv",
+                "headerType",
+                "allowInsecure",
+                "insecure"
+            ]
+            .contains(&k.as_ref()),
+            "Ссылка содержит неподдерживаемые параметры"
+        );
+        q.insert(k.into_owned(), v.into_owned());
+    }
+    let get = |k: &str, d: &str| q.get(k).cloned().unwrap_or_else(|| d.to_owned());
+    ensure!(
+        get("encryption", "none") == "none",
+        "VLESS Encryption не поддерживается"
+    );
+    ensure!(
+        get("headerType", "none") == "none",
+        "TCP header не поддерживается"
+    );
+    for k in ["allowInsecure", "insecure"] {
+        ensure!(
+            matches!(get(k, "0").as_str(), "0" | "false"),
+            "Отключение проверки TLS запрещено"
+        );
+    }
+    let transport = match get("type", "tcp").as_str() {
+        "tcp" | "raw" => "tcp",
+        "ws" => "ws",
+        "grpc" => "grpc",
+        _ => bail!("Неподдерживаемый транспорт"),
+    }
+    .to_owned();
+    let security = get("security", "none");
+    ensure!(
+        ["tls", "reality"].contains(&security.as_str()),
+        "Нужен TLS или REALITY"
+    );
+    ensure!(
+        !(security == "reality" && transport == "ws"),
+        "REALITY/WS не поддерживается"
+    );
+    let flow = get("flow", "");
+    ensure!(
+        flow.is_empty() || (flow == "xtls-rprx-vision" && transport == "tcp"),
+        "Vision поддерживается только на TCP"
+    );
+    let public_key = get("pbk", "");
+    let short_id = get("sid", "");
+    let sni = get("sni", &get("serverName", &host));
+    let fingerprint = get("fp", "chrome");
+    if security == "reality" {
+        ensure!(
+            b64::URL_SAFE_NO_PAD
+                .decode(&public_key)
+                .is_ok_and(|v| v.len() == 32),
+            "Неверный REALITY key"
+        );
+        ensure!(
+            short_id.len() <= 16
+                && short_id.len() % 2 == 0
+                && short_id.bytes().all(|c| c.is_ascii_hexdigit()),
+            "Неверный short ID"
+        );
+        ensure!(
+            !sni.is_empty() && ["chrome", "firefox", "safari"].contains(&fingerprint.as_str()),
+            "Неподдерживаемый fingerprint или SNI"
+        );
+    }
+    let mode = get("mode", "gun");
+    ensure!(
+        ["gun", "multi"].contains(&mode.as_str()),
+        "Неподдерживаемый gRPC mode"
+    );
+    let name = percent_decode_str(u.fragment().unwrap_or(&host))
+        .decode_utf8_lossy()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(100)
+        .collect();
+    Ok(Server {
+        id: Uuid::new_v4(),
+        name,
+        custom_name: None,
+        auto: false,
+        source: None,
+        host,
+        port,
+        user,
+        security,
+        transport,
+        sni,
+        fingerprint,
+        public_key,
+        short_id,
+        flow,
+        path: get("path", "/"),
+        ws_host: get("host", ""),
+        service_name: get("serviceName", ""),
+        authority: get("authority", ""),
+        multi_mode: mode == "multi",
+        alpn: get("alpn", "")
+            .split(',')
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        spider_x: get("spx", "/"),
+        mldsa65_verify: get("pqv", ""),
+    })
+}
+pub fn parse(input: &str) -> Result<Vec<Server>> {
+    ensure!(input.len() <= LIMIT, "Подписка слишком большая");
+    let input = input.trim().trim_start_matches('\u{feff}');
+    let decoded;
+    let body = if input.starts_with("vless://") || input.starts_with('[') || input.starts_with('{')
+    {
+        input
+    } else {
+        let compact: String = input.chars().filter(|c| !c.is_whitespace()).collect();
+        let bytes = [
+            b64::STANDARD,
+            b64::STANDARD_NO_PAD,
+            b64::URL_SAFE,
+            b64::URL_SAFE_NO_PAD,
+        ]
+        .iter()
+        .find_map(|e| e.decode(&compact).ok())
+        .ok_or_else(|| anyhow::anyhow!("Неподдерживаемый формат"))?;
+        decoded = String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("Подписка не UTF-8"))?;
+        decoded.trim()
+    };
+    let links: Vec<String> = if body.starts_with('[') || body.starts_with('{') {
+        let v: serde_json::Value =
+            serde_json::from_str(body).map_err(|_| anyhow::anyhow!("Неверный JSON"))?;
+        let a = v
+            .as_array()
+            .or_else(|| v.get("links").and_then(|x| x.as_array()))
+            .ok_or_else(|| anyhow::anyhow!("Поддерживается JSON массив ссылок или links"))?;
+        a.iter()
+            .map(|x| {
+                x.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| anyhow::anyhow!("Неверная строка JSON"))
+            })
+            .collect::<Result<_>>()?
+    } else {
+        body.lines()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    ensure!(
+        !links.is_empty() && links.len() <= 200,
+        "Допустимо 1–200 серверов"
+    );
+    let mut out: Vec<Server> = vec![];
+    for link in links {
+        let s = parse_link(&link)?;
+        if !out.iter().any(|old| old.same_endpoint(&s)) {
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+pub async fn download(address: &str) -> Result<Vec<Server>> {
+    let url = Url::parse(address).map_err(|_| anyhow::anyhow!("Неверный адрес подписки"))?;
+    ensure!(
+        url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
+        "Требуется HTTPS без userinfo"
+    );
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(20))
+        .build()?;
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("Подписка недоступна"))?;
+    ensure!(
+        response.status().is_success(),
+        "Ошибка сервера подписки или redirect"
+    );
+    ensure!(
+        response.content_length().unwrap_or(0) <= LIMIT as u64,
+        "Подписка слишком большая"
+    );
+    let mut bytes = vec![];
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let c = chunk.map_err(|_| anyhow::anyhow!("Ошибка чтения подписки"))?;
+        ensure!(bytes.len() + c.len() <= LIMIT, "Подписка слишком большая");
+        bytes.extend_from_slice(&c);
+    }
+    let text = String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("Подписка не UTF-8"))?;
+    parse(&text)
+}
+pub fn merge(c: &mut Config, incoming: Vec<Server>, source: Option<Uuid>) {
+    let mut updated = vec![];
+    for mut s in incoming {
+        s.source = source;
+        if let Some(old) = c
+            .servers
+            .iter()
+            .find(|old| old.source == source && old.same_endpoint(&s))
+        {
+            s.id = old.id;
+            s.auto = old.auto;
+            s.custom_name = old.custom_name.clone();
+        }
+        updated.push(s);
+    }
+    if source.is_some() {
+        c.servers.retain(|s| s.source != source);
+    }
+    for s in updated {
+        if !c.servers.iter().any(|old| old.id == s.id) {
+            c.servers.push(s);
+        }
+    }
+    if !c.servers.iter().any(|s| Some(s.id) == c.primary) {
+        c.primary = c.servers.first().map(|s| s.id);
+    }
+}

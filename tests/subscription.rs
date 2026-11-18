@@ -1,0 +1,131 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
+use uuid::Uuid;
+use vless_chrome_client::{
+    model::Config,
+    protocol::configuration,
+    proxy::Endpoint,
+    subscription::{merge, parse, parse_link},
+};
+const URI:&str="vless://00000000-0000-0000-0000-000000000001@example.com:443?type=tcp&security=tls&sni=example.com#%D0%A1%D0%B5%D1%80%D0%B2%D0%B5%D1%80";
+#[test]
+fn direct() {
+    let s = parse_link(URI).unwrap();
+    assert_eq!(s.name, "Сервер");
+    assert!(!s.auto);
+    assert_eq!(s.sni, "example.com");
+}
+#[test]
+fn base64_dedup() {
+    assert_eq!(
+        parse(&STANDARD.encode(format!("{URI}\n{URI}")))
+            .unwrap()
+            .len(),
+        1
+    );
+}
+#[test]
+fn json_links() {
+    assert_eq!(
+        parse(&serde_json::json!({"links":[URI]}).to_string())
+            .unwrap()
+            .len(),
+        1
+    );
+}
+#[test]
+fn arbitrary_config_rejected() {
+    assert!(parse(r#"{"outbounds":[{"protocol":"freedom"}]}"#).is_err());
+}
+#[test]
+fn insecure_rejected() {
+    assert!(parse_link(&URI.replace("type=tcp", "type=tcp&allowInsecure=1")).is_err());
+}
+#[test]
+fn plaintext_rejected() {
+    assert!(parse_link(&URI.replace("security=tls", "security=none")).is_err());
+}
+#[test]
+fn transport_rejected() {
+    assert!(parse_link(&URI.replace("type=tcp", "type=xhttp")).is_err());
+}
+#[test]
+fn unknown_rejected() {
+    assert!(parse_link(&URI.replace("type=tcp", "type=tcp&extra=1")).is_err());
+}
+#[test]
+fn duplicate_rejected() {
+    assert!(parse_link(&URI.replace("security=tls", "security=tls&security=reality")).is_err());
+}
+#[test]
+fn vision_ws_rejected() {
+    assert!(parse_link(&URI.replace("type=tcp", "type=ws&flow=xtls-rprx-vision")).is_err());
+}
+#[test]
+fn reality_key_rejected() {
+    assert!(parse_link(&URI.replace("security=tls", "security=reality&pbk=bad")).is_err());
+}
+#[test]
+fn secret_not_in_errors() {
+    let secret = "DO_NOT_LEAK";
+    assert!(!parse_link(&format!("https://example.com/{secret}"))
+        .err()
+        .unwrap()
+        .to_string()
+        .contains(secret));
+}
+#[test]
+fn ipv6_and_path() {
+    let s = parse_link(
+        &URI.replace("@example.com:", "@[::1]:")
+            .replace("type=tcp", "type=ws&path=%2Fws%3Fed%3D2048"),
+    )
+    .unwrap();
+    assert_eq!(s.host, "::1");
+    assert_eq!(s.path, "/ws?ed=2048");
+}
+#[test]
+fn refresh_preserves_opt_in() {
+    let source = Some(Uuid::new_v4());
+    let mut c = Config::default();
+    merge(&mut c, parse(URI).unwrap(), source);
+    c.servers[0].auto = true;
+    c.servers[0].custom_name = Some("Мой".into());
+    let id = c.servers[0].id;
+    merge(&mut c, parse(URI).unwrap(), source);
+    assert_eq!(c.servers.len(), 1);
+    assert_eq!(c.servers[0].id, id);
+    assert!(c.servers[0].auto);
+    assert_eq!(c.servers[0].label(), "Мой");
+}
+#[test]
+fn changed_endpoint_revokes_opt_in() {
+    let source = Some(Uuid::new_v4());
+    let mut c = Config::default();
+    merge(&mut c, parse(URI).unwrap(), source);
+    c.servers[0].auto = true;
+    merge(
+        &mut c,
+        parse(&URI.replace("sni=example.com", "sni=other.example")).unwrap(),
+        source,
+    );
+    assert!(!c.servers[0].auto);
+}
+#[test]
+fn no_direct_or_insecure_route() {
+    let cfg = configuration(
+        &parse_link(URI).unwrap(),
+        &Endpoint {
+            port: 10001,
+            username: "u".into(),
+            password: "p".into(),
+        },
+    );
+    assert_eq!(cfg["outbounds"].as_array().unwrap().len(), 1);
+    assert_eq!(cfg["outbounds"][0]["protocol"], "vless");
+    assert_eq!(
+        cfg["outbounds"][0]["streamSettings"]["tlsSettings"]["allowInsecure"],
+        false
+    );
+    assert_eq!(cfg["inbounds"][0]["listen"], "127.0.0.1");
+    assert_eq!(cfg["inbounds"][0]["settings"]["udp"], false);
+}
