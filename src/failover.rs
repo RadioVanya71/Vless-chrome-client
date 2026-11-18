@@ -222,11 +222,11 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                     }
                     match result {
                         Ok(report) => {
-                            let skipped = report.skipped;
+                            let unavailable = report.unavailable.len();
                             if manual_import {
                                 s.import_feedback = Some(ImportFeedback::Success {
                                     count: report.servers.len(),
-                                    skipped,
+                                    unavailable,
                                 });
                             }
                             subscription::merge_import(
@@ -234,11 +234,11 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                                 report,
                                 source.as_ref().map(|x| x.id),
                             );
-                            if skipped == 0 {
+                            if unavailable == 0 {
                                 s.event("Список серверов обновлён");
                             } else {
                                 s.event(&format!(
-                                    "Подходящие серверы добавлены. Несовместимых записей: {skipped}"
+                                    "Список обновлён. Недоступных профилей: {unavailable}"
                                 ));
                             }
                         }

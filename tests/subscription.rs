@@ -84,15 +84,17 @@ fn import_error_reports_entry_without_credentials() {
     assert!(!message.contains("example.com"));
 }
 #[test]
-fn manual_import_skips_invalid_entries_without_weakening_checks() {
+fn manual_import_lists_incompatible_profiles_without_enabling_them() {
     let unsupported = URI.replace("type=tcp", "type=tcp&example-unsupported=1");
     let insecure = URI.replace("type=tcp", "type=tcp&allowInsecure=1");
     let list = STANDARD.encode(format!("{URI}\n{unsupported}\n{insecure}"));
     let report = parse_manual(&list).unwrap();
     assert_eq!(report.servers.len(), 1);
-    assert_eq!(report.skipped, 2);
+    assert_eq!(report.unavailable.len(), 2);
+    assert_eq!(report.unavailable[0].label, "Сервер");
+    assert!(report.unavailable[0].reason.contains("Запись 2"));
     assert!(parse(&list).is_err());
-    assert!(parse_manual(&insecure).is_err());
+    assert!(parse_manual(&insecure).unwrap().servers.is_empty());
 
     let source = Some(Uuid::new_v4());
     let mut config = Config::default();
@@ -100,6 +102,7 @@ fn manual_import_skips_invalid_entries_without_weakening_checks() {
     merge(&mut config, parse(&saved).unwrap(), source);
     merge_import(&mut config, report, source);
     assert_eq!(config.servers.len(), 2);
+    assert_eq!(config.unavailable_profiles.len(), 2);
 }
 #[test]
 fn ipv6_and_path() {

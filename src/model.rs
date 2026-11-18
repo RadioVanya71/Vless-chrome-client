@@ -119,10 +119,20 @@ impl Settings {
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
+pub struct UnavailableProfile {
+    pub id: Uuid,
+    pub source: Option<Uuid>,
+    pub label: String,
+    pub address: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub version: u32,
     pub servers: Vec<Server>,
+    pub unavailable_profiles: Vec<UnavailableProfile>,
     pub subscriptions: Vec<Subscription>,
     pub settings: Settings,
     pub mode: Mode,
@@ -133,6 +143,7 @@ impl Default for Config {
         Self {
             version: 1,
             servers: vec![],
+            unavailable_profiles: vec![],
             subscriptions: vec![],
             settings: Settings::default(),
             mode: Mode::Manual,
@@ -219,7 +230,7 @@ impl Quality {
     }
 }
 pub enum ImportFeedback {
-    Success { count: usize, skipped: usize },
+    Success { count: usize, unavailable: usize },
     Failure(String),
 }
 

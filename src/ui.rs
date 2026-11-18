@@ -206,12 +206,10 @@ impl App {
                 }
             });
             match &s.import_feedback {
-                Some(ImportFeedback::Success { count, skipped }) => {
-                    ui.colored_label(GOOD, format!("Импорт завершён. Серверов в списке: {count}"));
-                    if *skipped > 0 {
-                        let message = format!("Пропущено несовместимых записей: {skipped}");
-                        ui.colored_label(WARN, message);
-                    }
+                Some(ImportFeedback::Success { count, unavailable }) => {
+                    let total = count + unavailable;
+                    let text = format!("Получено профилей: {total}. Можно выбрать: {count}");
+                    ui.colored_label(if *unavailable > 0 { WARN } else { GOOD }, text);
                     if ui.button("Открыть серверы").clicked() {
                         self.page = Page::Servers;
                     }
@@ -271,6 +269,9 @@ impl eframe::App for App {
                     self.input.zeroize();
                     self.reveal = false;
                     self.awaiting_import = false;
+                    if self.page == Page::Subscriptions {
+                        self.page = Page::Servers;
+                    }
                 }
                 Some(ImportFeedback::Failure(_)) => self.awaiting_import = false,
                 None => {}
@@ -500,13 +501,15 @@ fn score(quality: Option<&Quality>) -> f64 {
 
 fn servers(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>, sort: &mut Sort) -> bool {
     let total = s.config.servers.len();
+    let unavailable = s.config.unavailable_profiles.len();
+    let profile_count = total + unavailable;
     let opted_in = s.config.servers.iter().filter(|server| server.auto).count();
     page_title(
         ui,
         "Серверы",
-        &format!("Всего: {total}   ·   В автопереключении: {opted_in}"),
+        &format!("Всего: {profile_count}   ·   В автопереключении: {opted_in}"),
     );
-    if total == 0 {
+    if profile_count == 0 {
         return card(ui, SURFACE, |ui| {
             muted(ui, "Список пуст.");
             ui.add(action("Добавить сервер")).clicked()
@@ -635,7 +638,40 @@ fn servers(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>, sort: &mut
         }
         cmds.push(Command::Save);
     }
+    unavailable_profiles(ui, s, cmds);
     false
+}
+
+fn unavailable_profiles(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) {
+    if s.config.unavailable_profiles.is_empty() {
+        return;
+    }
+    ui.label(RichText::new("Несовместимые профили").size(18.0).strong());
+    let mut remove = None;
+    for profile in &s.config.unavailable_profiles {
+        ui.push_id(profile.id, |ui| {
+            card(ui, SURFACE, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    status_dot(ui, WARN);
+                    ui.strong(&profile.label);
+                    ui.colored_label(WARN, "Подключение недоступно");
+                });
+                if !profile.address.is_empty() {
+                    muted(ui, &profile.address);
+                }
+                muted(ui, &profile.reason);
+                if ui.button("Убрать из списка").clicked() {
+                    remove = Some(profile.id);
+                }
+            });
+        });
+    }
+    if let Some(id) = remove {
+        s.config
+            .unavailable_profiles
+            .retain(|profile| profile.id != id);
+        cmds.push(Command::Save);
+    }
 }
 
 fn settings(ui: &mut egui::Ui, c: &mut Settings, cmds: &mut Vec<Command>) {

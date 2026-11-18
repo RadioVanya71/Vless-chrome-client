@@ -1,5 +1,5 @@
 //! Provider data is never passed through as arbitrary Xray configuration.
-use crate::model::{Config, Server};
+use crate::model::{Config, Server, UnavailableProfile};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose as b64, Engine};
 use futures_util::StreamExt;
@@ -161,14 +161,14 @@ pub fn parse_link(input: &str) -> Result<Server> {
 }
 pub struct ImportReport {
     pub servers: Vec<Server>,
-    pub skipped: usize,
+    pub unavailable: Vec<UnavailableProfile>,
 }
 
 impl From<Vec<Server>> for ImportReport {
     fn from(servers: Vec<Server>) -> Self {
         Self {
             servers,
-            skipped: 0,
+            unavailable: Vec::new(),
         }
     }
 }
@@ -181,7 +181,7 @@ pub fn parse_manual(input: &str) -> Result<ImportReport> {
     parse_entries(input, true)
 }
 
-fn parse_entries(input: &str, skip_invalid: bool) -> Result<ImportReport> {
+fn parse_entries(input: &str, show_unavailable: bool) -> Result<ImportReport> {
     ensure!(input.len() <= LIMIT, "Подписка слишком большая");
     let input = input.trim().trim_start_matches('\u{feff}');
     ensure!(
@@ -194,7 +194,7 @@ fn parse_entries(input: &str, skip_invalid: bool) -> Result<ImportReport> {
     );
     let decoded;
     let is_link_list = input.starts_with("vless://")
-        || (skip_invalid
+        || (show_unavailable
             && input
                 .lines()
                 .any(|line| line.trim_start().starts_with("vless://")));
@@ -240,8 +240,7 @@ fn parse_entries(input: &str, skip_invalid: bool) -> Result<ImportReport> {
         "Допустимо 1–200 серверов"
     );
     let mut servers: Vec<Server> = vec![];
-    let mut skipped = 0;
-    let mut first_error = None;
+    let mut unavailable = Vec::new();
     for (index, link) in links.iter().enumerate() {
         match parse_link(link).with_context(|| format!("Запись {}", index + 1)) {
             Ok(server) => {
@@ -249,18 +248,53 @@ fn parse_entries(input: &str, skip_invalid: bool) -> Result<ImportReport> {
                     servers.push(server);
                 }
             }
-            Err(err) if skip_invalid => {
-                skipped += 1;
-                first_error.get_or_insert(err);
+            Err(err) if show_unavailable => {
+                unavailable.push(unavailable_profile(link, index + 1, &err));
             }
             Err(err) => return Err(err),
         }
     }
-    if let Some(err) = first_error.filter(|_| servers.is_empty()) {
-        return Err(err);
-    }
-    Ok(ImportReport { servers, skipped })
+    Ok(ImportReport {
+        servers,
+        unavailable,
+    })
 }
+fn unavailable_profile(link: &str, index: usize, error: &anyhow::Error) -> UnavailableProfile {
+    let url = (link.len() <= 16384)
+        .then(|| Url::parse(link).ok())
+        .flatten();
+    let label = url
+        .as_ref()
+        .and_then(Url::fragment)
+        .map(|name| {
+            percent_decode_str(name)
+                .decode_utf8_lossy()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(100)
+                .collect::<String>()
+        })
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| format!("Профиль {index}"));
+    let address = url
+        .as_ref()
+        .and_then(|url| {
+            let host = url.host_str()?;
+            Some(match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_owned(),
+            })
+        })
+        .unwrap_or_default();
+    UnavailableProfile {
+        id: Uuid::new_v4(),
+        source: None,
+        label,
+        address,
+        reason: format!("{error:#}"),
+    }
+}
+
 pub async fn download(address: &str) -> Result<ImportReport> {
     download_entries(address, false).await
 }
@@ -269,19 +303,20 @@ pub async fn download_manual(address: &str) -> Result<ImportReport> {
     download_entries(address, true).await
 }
 
-async fn download_entries(address: &str, skip_invalid: bool) -> Result<ImportReport> {
+async fn download_entries(address: &str, show_unavailable: bool) -> Result<ImportReport> {
     let url = Url::parse(address).map_err(|_| anyhow::anyhow!("Неверный адрес подписки"))?;
     ensure!(
         url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
         "Требуется HTTPS без userinfo"
     );
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|_| anyhow::anyhow!("Не удалось подготовить загрузку подписки"))?;
-    let response = client.get(url).send().await.map_err(|err| {
+    let direct = subscription_client(true, 15)?;
+    let result = match direct.get(url.clone()).send().await {
+        Err(err) if err.is_connect() || err.is_timeout() => {
+            subscription_client(false, 10)?.get(url).send().await
+        }
+        result => result,
+    };
+    let response = result.map_err(|err| {
         if err.is_timeout() {
             anyhow::anyhow!("Сервер подписки не ответил вовремя")
         } else {
@@ -311,7 +346,17 @@ async fn download_entries(address: &str, skip_invalid: bool) -> Result<ImportRep
         bytes.extend_from_slice(&c);
     }
     let text = String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("Подписка не UTF-8"))?;
-    parse_entries(&text, skip_invalid)
+    parse_entries(&text, show_unavailable)
+}
+
+fn subscription_client(direct: bool, timeout_secs: u64) -> Result<reqwest::Client> {
+    let builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(timeout_secs));
+    let builder = if direct { builder.no_proxy() } else { builder };
+    builder
+        .build()
+        .map_err(|_| anyhow::anyhow!("Не удалось подготовить загрузку подписки"))
 }
 
 pub fn merge(c: &mut Config, incoming: Vec<Server>, source: Option<Uuid>) {
@@ -333,8 +378,21 @@ pub fn merge_import(c: &mut Config, report: ImportReport, source: Option<Uuid>) 
         }
         updated.push(s);
     }
-    if source.is_some() && report.skipped == 0 {
-        c.servers.retain(|s| s.source != source);
+    if source.is_some() {
+        c.unavailable_profiles.retain(|p| p.source != source);
+        if report.unavailable.is_empty() {
+            c.servers.retain(|s| s.source != source);
+        }
+    }
+    for mut profile in report.unavailable {
+        profile.source = source;
+        c.unavailable_profiles.retain(|old| {
+            old.source != source
+                || old.label != profile.label
+                || old.address != profile.address
+                || old.reason != profile.reason
+        });
+        c.unavailable_profiles.push(profile);
     }
     for s in updated {
         if !c.servers.iter().any(|old| old.id == s.id) {
