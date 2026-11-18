@@ -220,7 +220,10 @@ fn tls_with_reality_key_is_never_run_as_plain_tls() {
     use vless_chrome_client::subscription::normalize_saved_profiles;
 
     let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-    let legacy = URI.replace("security=tls", &format!("security=tls&pbk={key}&sid=abcd,ef"));
+    let legacy = URI.replace(
+        "security=tls",
+        &format!("security=tls&pbk={key}&sid=abcd,ef"),
+    );
     let prepared = parse_link(&legacy).unwrap();
     let explicit = parse_link(&legacy.replace("security=tls", "security=reality")).unwrap();
     assert_eq!(prepared.security, "reality");

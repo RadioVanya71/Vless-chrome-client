@@ -225,26 +225,37 @@ impl App {
             });
             let input = self.input.trim();
             if input.starts_with("vless://") && input.lines().count() == 1 {
-                ui.collapsing("Сравнить с основным сервером", |ui| {
-                    let Some(primary) = s.config.servers.iter().find(|s1| Some(s1.id) == s.config.primary) else {
-                        muted(ui, "Выберите основной сервер в разделе «Серверы».");
-                        return;
-                    };
-                    ui.label(format!("Основной: {}", primary.label()));
-                    match crate::subscription::parse_link(input) {
-                        Ok(other) => {
-                            let fields = primary.connection_differences(&other);
-                            if fields.is_empty() {
-                                ui.colored_label(GOOD, "Параметры подключения совпадают");
-                            } else {
-                                ui.colored_label(WARN, format!("Отличаются: {}", fields.join(", ")));
+                ui.collapsing(
+                    "Сравнить с основным сервером",
+                    |ui| {
+                        let Some(primary) = s
+                            .config
+                            .servers
+                            .iter()
+                            .find(|s1| Some(s1.id) == s.config.primary)
+                        else {
+                            muted(ui, "Выберите основной сервер в разделе «Серверы».");
+                            return;
+                        };
+                        ui.label(format!("Основной: {}", primary.label()));
+                        match crate::subscription::parse_link(input) {
+                            Ok(other) => {
+                                let fields = primary.connection_differences(&other);
+                                if fields.is_empty() {
+                                    ui.colored_label(GOOD, "Параметры подключения совпадают");
+                                } else {
+                                    ui.colored_label(
+                                        WARN,
+                                        format!("Отличаются: {}", fields.join(", ")),
+                                    );
+                                }
+                            }
+                            Err(err) => {
+                                ui.colored_label(WARN, err.to_string());
                             }
                         }
-                        Err(err) => {
-                            ui.colored_label(WARN, err.to_string());
-                        }
-                    }
-                });
+                    },
+                );
             }
             match &s.import_feedback {
                 Some(ImportFeedback::Success { count, unavailable }) => {

@@ -169,7 +169,9 @@ fn normalize_security(s: &mut Server) -> Result<()> {
     }
     ensure!(s.transport != "ws", "REALITY/WS не поддерживается");
     ensure!(
-        b64::URL_SAFE_NO_PAD.decode(&s.public_key).is_ok_and(|v| v.len() == 32),
+        b64::URL_SAFE_NO_PAD
+            .decode(&s.public_key)
+            .is_ok_and(|v| v.len() == 32),
         "Неверный REALITY key"
     );
     let valid_sid = |sid: &str| {
@@ -191,22 +193,23 @@ fn normalize_security(s: &mut Server) -> Result<()> {
 }
 
 pub fn normalize_saved_profiles(c: &mut Config) {
-    c.servers.retain_mut(|server| match normalize_security(server) {
-        Ok(()) => true,
-        Err(err) => {
-            c.unavailable_profiles.push(UnavailableProfile {
-                id: server.id,
-                source: server.source,
-                label: server.label().into(),
-                address: format!("{}:{}", server.host, server.port),
-                reason: err.to_string(),
-            });
-            if c.primary == Some(server.id) {
-                c.primary = None;
+    c.servers
+        .retain_mut(|server| match normalize_security(server) {
+            Ok(()) => true,
+            Err(err) => {
+                c.unavailable_profiles.push(UnavailableProfile {
+                    id: server.id,
+                    source: server.source,
+                    label: server.label().into(),
+                    address: format!("{}:{}", server.host, server.port),
+                    reason: err.to_string(),
+                });
+                if c.primary == Some(server.id) {
+                    c.primary = None;
+                }
+                false
             }
-            false
-        }
-    });
+        });
 }
 pub struct ImportReport {
     pub servers: Vec<Server>,
