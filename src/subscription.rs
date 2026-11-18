@@ -175,7 +175,8 @@ fn normalize_security(s: &mut Server) -> Result<()> {
         "Неверный REALITY key"
     );
     let valid_sid = |sid: &str| {
-        sid.len() <= 16 && sid.len() % 2 == 0 && sid.bytes().all(|b| b.is_ascii_hexdigit())
+        let len = sid.len();
+        len <= 16 && len.is_multiple_of(2) && sid.bytes().all(|b| b.is_ascii_hexdigit())
     };
     ensure!(s.short_id.split(',').all(valid_sid), "Неверный short ID");
     if let Some(end) = s.short_id.find(',') {
