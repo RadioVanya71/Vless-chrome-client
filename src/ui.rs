@@ -141,9 +141,11 @@ impl App {
                 ui.add_space(22.0);
                 for page in Page::ALL {
                     let selected = self.page == page;
-                    let item = egui::Button::new(
-                        RichText::new(page.label()).color(if selected { TEXT } else { MUTED }),
-                    )
+                    let item = egui::Button::new(RichText::new(page.label()).color(if selected {
+                        TEXT
+                    } else {
+                        MUTED
+                    }))
                     .fill(if selected { ACTIVE_NAV } else { RAIL })
                     .stroke(egui::Stroke::NONE);
                     if ui.add_sized([ui.available_width(), 39.0], item).clicked() {
@@ -174,7 +176,10 @@ impl App {
                 ui.label(RichText::new("Ключ подписки").size(18.0).strong());
                 ui.checkbox(&mut self.reveal, "Показать ключ");
             });
-            muted(ui, "Поддерживаются HTTPS, vless:// и списки VLESS в Base64 или JSON.");
+            muted(
+                ui,
+                "Поддерживаются HTTPS, vless:// и списки VLESS в Base64 или JSON.",
+            );
             ui.add(
                 egui::TextEdit::multiline(&mut self.input)
                     .password(!self.reveal)
@@ -185,7 +190,10 @@ impl App {
             );
             ui.horizontal_wrapped(|ui| {
                 if ui
-                    .add_enabled(!busy && !self.input.trim().is_empty(), action("Импортировать"))
+                    .add_enabled(
+                        !busy && !self.input.trim().is_empty(),
+                        action("Импортировать"),
+                    )
                     .clicked()
                 {
                     s.import_feedback = None;
@@ -224,7 +232,10 @@ impl App {
             }
         });
         if s.config.subscriptions.is_empty() {
-            muted(ui, "Здесь появятся подписки после успешного импорта по HTTPS.");
+            muted(
+                ui,
+                "Здесь появятся подписки после успешного импорта по HTTPS.",
+            );
         }
         for sub in &mut s.config.subscriptions {
             ui.push_id(sub.id, |ui| {
@@ -381,7 +392,10 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> bool
             .map_or("Сервер не выбран", |server| server.label());
         ui.label(RichText::new(label).size(28.0).strong());
         if s.config.servers.is_empty() {
-            muted(ui, "Добавьте подписку или ссылку на сервер, чтобы подключиться.");
+            muted(
+                ui,
+                "Добавьте подписку или ссылку на сервер, чтобы подключиться.",
+            );
         }
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
@@ -410,7 +424,11 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> bool
                 "Задержка",
                 ms(quality.and_then(|q| q.current_ms)),
             );
-            metric(&mut columns[1], "Последнее переключение", age(s.last_switch));
+            metric(
+                &mut columns[1],
+                "Последнее переключение",
+                age(s.last_switch),
+            );
         });
     });
     card(ui, SURFACE, |ui| {
@@ -429,7 +447,9 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> bool
             match s.config.mode {
                 Mode::Manual => "Используется сервер, выбранный в списке.",
                 Mode::Automatic => "Клиент переключается между серверами, отмеченными в списке.",
-                Mode::Backup => "Переключение только при отказе. Отметьте основной сервер и резервные.",
+                Mode::Backup => {
+                    "Переключение только при отказе. Отметьте основной сервер и резервные."
+                }
             },
         );
     });
@@ -531,7 +551,10 @@ fn servers(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>, sort: &mut
                         s.config.primary = Some(server.id);
                         cmds.push(Command::Save);
                     }
-                    if ui.checkbox(&mut server.auto, "Участвует в автопереключении").changed() {
+                    if ui
+                        .checkbox(&mut server.auto, "Участвует в автопереключении")
+                        .changed()
+                    {
                         cmds.push(Command::Save);
                     }
                 });
@@ -568,10 +591,7 @@ fn servers(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>, sort: &mut
                         {
                             cmds.push(Command::Save);
                         }
-                        if ui
-                            .button(RichText::new("Удалить").color(ERROR))
-                            .clicked()
-                        {
+                        if ui.button(RichText::new("Удалить").color(ERROR)).clicked() {
                             remove = Some(server.id);
                         }
                     });
@@ -621,7 +641,10 @@ fn settings(ui: &mut egui::Ui, c: &mut Settings, cmds: &mut Vec<Command>) {
                 );
                 number!(ui, "Пауза после ошибки, с", &mut c.cooldown_secs, 15..=3600);
             });
-        muted(ui, "При потере всех серверов прокси блокирует соединения и продолжает проверки.");
+        muted(
+            ui,
+            "При потере всех серверов прокси блокирует соединения и продолжает проверки.",
+        );
     });
     card(ui, SURFACE, |ui| {
         ui.label(RichText::new("Google Chrome").size(18.0).strong());
