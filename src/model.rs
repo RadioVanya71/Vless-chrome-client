@@ -218,6 +218,11 @@ impl Quality {
                 .is_some_and(|t| now.saturating_sub(t) <= s.interval_secs + s.timeout_secs * 2 + 5)
     }
 }
+pub enum ImportFeedback {
+    Success(usize),
+    Failure(String),
+}
+
 pub struct State {
     pub config: Config,
     pub quality: HashMap<Uuid, Quality>,
@@ -228,6 +233,7 @@ pub struct State {
     pub events: VecDeque<String>,
     pub probing: bool,
     pub importing: bool,
+    pub import_feedback: Option<ImportFeedback>,
     pub proxy_ready: bool,
 }
 impl State {
@@ -242,6 +248,7 @@ impl State {
             events: VecDeque::new(),
             probing: false,
             importing: false,
+            import_feedback: None,
             proxy_ready: false,
         }
     }

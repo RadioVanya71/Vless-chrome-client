@@ -1,7 +1,7 @@
 //! One async owner of cores, probes and subscription updates. UI never blocks on network I/O.
 use crate::{
     chrome, config, health,
-    model::{self, Mode, Server, State, Subscription},
+    model::{self, ImportFeedback, Mode, Server, State, Subscription},
     protocol::{self, Core},
     proxy::{self, Route},
     selection, subscription,
@@ -86,6 +86,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
     let mut switching: Option<(Server, JoinHandle<anyhow::Result<Core>>)> = None;
     let mut round: Option<JoinHandle<()>> = None;
     let mut importer: Option<Import> = None;
+    let mut manual_import = false;
     let mut active_probe: Option<(Uuid, JoinHandle<Option<f64>>)> = None;
     let mut next_check = Instant::now();
     let mut next_active = Instant::now();
@@ -162,7 +163,11 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                 }
             }
             Some(Command::Import(text)) if importer.is_none() => {
-                state.lock().unwrap().importing = true;
+                let mut s = state.lock().unwrap();
+                s.importing = true;
+                s.import_feedback = None;
+                drop(s);
+                manual_import = true;
                 importer = Some(tokio::spawn(async move {
                     let text = text.trim();
                     if text.starts_with("https://") {
@@ -179,6 +184,11 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                         vec![(None, subscription::parse(text))]
                     }
                 }));
+            }
+            Some(Command::Import(_)) => {
+                state.lock().unwrap().import_feedback = Some(ImportFeedback::Failure(
+                    "Обновление подписок уже идёт. Повторите импорт после его завершения.".into(),
+                ));
             }
             Some(Command::UpdateSubscriptions) if importer.is_none() => {
                 let subs = state.lock().unwrap().config.subscriptions.clone();
@@ -211,6 +221,9 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                     }
                     match result {
                         Ok(servers) => {
+                            if manual_import {
+                                s.import_feedback = Some(ImportFeedback::Success(servers.len()));
+                            }
                             subscription::merge(
                                 &mut s.config,
                                 servers,
@@ -218,7 +231,13 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                             );
                             s.event("Список серверов обновлён");
                         }
-                        Err(err) => s.event(&format!("Импорт не выполнен: {err:#}")),
+                        Err(err) => {
+                            let message = format!("Импорт не выполнен: {err:#}");
+                            if manual_import {
+                                s.import_feedback = Some(ImportFeedback::Failure(message.clone()));
+                            }
+                            s.event(&message);
+                        }
                     }
                     if let Some(sub) = source {
                         if let Some(old) =
@@ -232,9 +251,15 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                 }
                 s.importing = false;
             } else {
-                state.lock().unwrap().importing = false;
-                event(&state, "Задача импорта завершилась с ошибкой");
+                let mut s = state.lock().unwrap();
+                s.importing = false;
+                let message = "Задача импорта завершилась с ошибкой";
+                if manual_import {
+                    s.import_feedback = Some(ImportFeedback::Failure(message.into()));
+                }
+                s.event(message);
             }
+            manual_import = false;
             save(&state, &dir);
             next_check = Instant::now();
         }

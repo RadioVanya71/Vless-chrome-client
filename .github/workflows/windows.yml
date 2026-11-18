@@ -49,7 +49,7 @@ jobs:
         run: |
           rustup toolchain install 1.100.0 --profile minimal
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libgl-dev openssl
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libgl-dev openssl xvfb xauth xdotool imagemagick
       - name: Download pinned Xray
         run: |
           mkdir runtime
@@ -61,3 +61,21 @@ jobs:
         env:
           XRAY_BINARY: ${{ github.workspace }}/runtime/xray
         run: python3 scripts/e2e.py
+      - name: Check the first-run window
+        run: |
+          cargo build --locked --bin vless-chrome-client
+          cp runtime/xray target/debug/xray
+          xvfb-run -a -s "-screen 0 1280x900x24" bash -eu -c '
+            target/debug/vless-chrome-client &
+            app_pid=$!
+            trap "kill $app_pid 2>/dev/null || true" EXIT
+            window=$(timeout 30s xdotool search --sync --onlyvisible --name "^VLESS Chrome Client$" | head -1)
+            sleep 2
+            import -window "$window" first-run.png
+            test "$(identify -format %k first-run.png)" -gt 20
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Interface-preview
+          path: first-run.png
+          if-no-files-found: error
