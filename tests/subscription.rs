@@ -74,6 +74,16 @@ fn secret_not_in_errors() {
         .contains(secret));
 }
 #[test]
+fn import_error_reports_entry_without_credentials() {
+    let secret = "example-private-value";
+    let invalid = URI.replace("type=tcp", &format!("type={secret}"));
+    let err = parse(&format!("{URI}\n{invalid}")).err().unwrap();
+    let message = format!("{err:#}");
+    assert_eq!(message, "Запись 2: Неподдерживаемый транспорт");
+    assert!(!message.contains(secret));
+    assert!(!message.contains("example.com"));
+}
+#[test]
 fn ipv6_and_path() {
     let s = parse_link(
         &URI.replace("@example.com:", "@[::1]:")

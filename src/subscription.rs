@@ -1,6 +1,6 @@
 //! Provider data is never passed through as arbitrary Xray configuration.
 use crate::model::{Config, Server};
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose as b64, Engine};
 use futures_util::StreamExt;
 use percent_encoding::percent_decode_str;
@@ -162,6 +162,14 @@ pub fn parse_link(input: &str) -> Result<Server> {
 pub fn parse(input: &str) -> Result<Vec<Server>> {
     ensure!(input.len() <= LIMIT, "Подписка слишком большая");
     let input = input.trim().trim_start_matches('\u{feff}');
+    ensure!(
+        !input.starts_with("http://"),
+        "Ссылка на подписку должна начинаться с https://"
+    );
+    ensure!(
+        !input.starts_with('<'),
+        "Получена веб-страница вместо подписки"
+    );
     let decoded;
     let body = if input.starts_with("vless://") || input.starts_with('[') || input.starts_with('{')
     {
@@ -206,8 +214,8 @@ pub fn parse(input: &str) -> Result<Vec<Server>> {
         "Допустимо 1–200 серверов"
     );
     let mut out: Vec<Server> = vec![];
-    for link in links {
-        let s = parse_link(&link)?;
+    for (index, link) in links.iter().enumerate() {
+        let s = parse_link(link).with_context(|| format!("Запись {}", index + 1))?;
         if !out.iter().any(|old| old.same_endpoint(&s)) {
             out.push(s);
         }
@@ -224,15 +232,29 @@ pub async fn download(address: &str) -> Result<Vec<Server>> {
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
-        .build()?;
+        .build()
+        .map_err(|_| anyhow::anyhow!("Не удалось подготовить загрузку подписки"))?;
     let response = client
         .get(url)
         .send()
         .await
-        .map_err(|_| anyhow::anyhow!("Подписка недоступна"))?;
+        .map_err(|err| {
+            if err.is_timeout() {
+                anyhow::anyhow!("Сервер подписки не ответил вовремя")
+            } else {
+                anyhow::anyhow!("Не удалось загрузить подписку по HTTPS")
+            }
+        })?;
+    let status = response.status();
     ensure!(
-        response.status().is_success(),
-        "Ошибка сервера подписки или redirect"
+        !status.is_redirection(),
+        "Ссылка перенаправляет на другой адрес (HTTP {}). Нужна прямая ссылка",
+        status.as_u16()
+    );
+    ensure!(
+        status.is_success(),
+        "Сервер подписки ответил HTTP {}",
+        status.as_u16()
     );
     ensure!(
         response.content_length().unwrap_or(0) <= LIMIT as u64,

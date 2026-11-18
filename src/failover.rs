@@ -209,7 +209,17 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                             sub.last_success = model::now();
                         }
                     }
-                    match result{Ok(servers)=>{subscription::merge(&mut s.config,servers,source.as_ref().map(|x|x.id));s.event("Список серверов обновлён");},Err(_)=>s.event("Импорт не выполнен: проверьте формат, параметры и доступность подписки")}
+                    match result {
+                        Ok(servers) => {
+                            subscription::merge(
+                                &mut s.config,
+                                servers,
+                                source.as_ref().map(|x| x.id),
+                            );
+                            s.event("Список серверов обновлён");
+                        }
+                        Err(err) => s.event(&format!("Импорт не выполнен: {err:#}")),
+                    }
                     if let Some(sub) = source {
                         if let Some(old) =
                             s.config.subscriptions.iter_mut().find(|x| x.id == sub.id)
