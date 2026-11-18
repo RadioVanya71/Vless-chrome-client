@@ -206,8 +206,12 @@ impl App {
                 }
             });
             match &s.import_feedback {
-                Some(ImportFeedback::Success(count)) => {
+                Some(ImportFeedback::Success { count, skipped }) => {
                     ui.colored_label(GOOD, format!("Импорт завершён. Серверов в списке: {count}"));
+                    if *skipped > 0 {
+                        let message = format!("Пропущено несовместимых записей: {skipped}");
+                        ui.colored_label(WARN, message);
+                    }
                     if ui.button("Открыть серверы").clicked() {
                         self.page = Page::Servers;
                     }
@@ -263,7 +267,7 @@ impl eframe::App for App {
         let mut s = shared.lock().unwrap();
         if self.awaiting_import {
             match &s.import_feedback {
-                Some(ImportFeedback::Success(_)) => {
+                Some(ImportFeedback::Success { .. }) => {
                     self.input.zeroize();
                     self.reveal = false;
                     self.awaiting_import = false;

@@ -219,7 +219,7 @@ impl Quality {
     }
 }
 pub enum ImportFeedback {
-    Success(usize),
+    Success { count: usize, skipped: usize },
     Failure(String),
 }
 

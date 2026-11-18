@@ -159,7 +159,29 @@ pub fn parse_link(input: &str) -> Result<Server> {
         mldsa65_verify: get("pqv", ""),
     })
 }
+pub struct ImportReport {
+    pub servers: Vec<Server>,
+    pub skipped: usize,
+}
+
+impl From<Vec<Server>> for ImportReport {
+    fn from(servers: Vec<Server>) -> Self {
+        Self {
+            servers,
+            skipped: 0,
+        }
+    }
+}
+
 pub fn parse(input: &str) -> Result<Vec<Server>> {
+    Ok(parse_entries(input, false)?.servers)
+}
+
+pub fn parse_manual(input: &str) -> Result<ImportReport> {
+    parse_entries(input, true)
+}
+
+fn parse_entries(input: &str, skip_invalid: bool) -> Result<ImportReport> {
     ensure!(input.len() <= LIMIT, "Подписка слишком большая");
     let input = input.trim().trim_start_matches('\u{feff}');
     ensure!(
@@ -171,8 +193,12 @@ pub fn parse(input: &str) -> Result<Vec<Server>> {
         "Получена веб-страница вместо подписки"
     );
     let decoded;
-    let body = if input.starts_with("vless://") || input.starts_with('[') || input.starts_with('{')
-    {
+    let is_link_list = input.starts_with("vless://")
+        || (skip_invalid
+            && input
+                .lines()
+                .any(|line| line.trim_start().starts_with("vless://")));
+    let body = if is_link_list || input.starts_with('[') || input.starts_with('{') {
         input
     } else {
         let compact: String = input.chars().filter(|c| !c.is_whitespace()).collect();
@@ -213,16 +239,37 @@ pub fn parse(input: &str) -> Result<Vec<Server>> {
         !links.is_empty() && links.len() <= 200,
         "Допустимо 1–200 серверов"
     );
-    let mut out: Vec<Server> = vec![];
+    let mut servers: Vec<Server> = vec![];
+    let mut skipped = 0;
+    let mut first_error = None;
     for (index, link) in links.iter().enumerate() {
-        let s = parse_link(link).with_context(|| format!("Запись {}", index + 1))?;
-        if !out.iter().any(|old| old.same_endpoint(&s)) {
-            out.push(s);
+        match parse_link(link).with_context(|| format!("Запись {}", index + 1)) {
+            Ok(server) => {
+                if !servers.iter().any(|old| old.same_endpoint(&server)) {
+                    servers.push(server);
+                }
+            }
+            Err(err) if skip_invalid => {
+                skipped += 1;
+                first_error.get_or_insert(err);
+            }
+            Err(err) => return Err(err),
         }
     }
-    Ok(out)
+    if let Some(err) = first_error.filter(|_| servers.is_empty()) {
+        return Err(err);
+    }
+    Ok(ImportReport { servers, skipped })
 }
-pub async fn download(address: &str) -> Result<Vec<Server>> {
+pub async fn download(address: &str) -> Result<ImportReport> {
+    download_entries(address, false).await
+}
+
+pub async fn download_manual(address: &str) -> Result<ImportReport> {
+    download_entries(address, true).await
+}
+
+async fn download_entries(address: &str, skip_invalid: bool) -> Result<ImportReport> {
     let url = Url::parse(address).map_err(|_| anyhow::anyhow!("Неверный адрес подписки"))?;
     ensure!(
         url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
@@ -264,11 +311,16 @@ pub async fn download(address: &str) -> Result<Vec<Server>> {
         bytes.extend_from_slice(&c);
     }
     let text = String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("Подписка не UTF-8"))?;
-    parse(&text)
+    parse_entries(&text, skip_invalid)
 }
+
 pub fn merge(c: &mut Config, incoming: Vec<Server>, source: Option<Uuid>) {
+    merge_import(c, incoming.into(), source);
+}
+
+pub fn merge_import(c: &mut Config, report: ImportReport, source: Option<Uuid>) {
     let mut updated = vec![];
-    for mut s in incoming {
+    for mut s in report.servers {
         s.source = source;
         if let Some(old) = c
             .servers
@@ -281,7 +333,7 @@ pub fn merge(c: &mut Config, incoming: Vec<Server>, source: Option<Uuid>) {
         }
         updated.push(s);
     }
-    if source.is_some() {
+    if source.is_some() && report.skipped == 0 {
         c.servers.retain(|s| s.source != source);
     }
     for s in updated {

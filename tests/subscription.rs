@@ -4,7 +4,7 @@ use vless_chrome_client::{
     model::Config,
     protocol::configuration,
     proxy::Endpoint,
-    subscription::{merge, parse, parse_link},
+    subscription::{merge, merge_import, parse, parse_link, parse_manual},
 };
 const URI:&str="vless://00000000-0000-0000-0000-000000000001@example.com:443?type=tcp&security=tls&sni=example.com#%D0%A1%D0%B5%D1%80%D0%B2%D0%B5%D1%80";
 #[test]
@@ -82,6 +82,24 @@ fn import_error_reports_entry_without_credentials() {
     assert_eq!(message, "Запись 2: Неподдерживаемый транспорт");
     assert!(!message.contains(secret));
     assert!(!message.contains("example.com"));
+}
+#[test]
+fn manual_import_skips_invalid_entries_without_weakening_checks() {
+    let unsupported = URI.replace("type=tcp", "type=tcp&example-unsupported=1");
+    let insecure = URI.replace("type=tcp", "type=tcp&allowInsecure=1");
+    let list = STANDARD.encode(format!("{URI}\n{unsupported}\n{insecure}"));
+    let report = parse_manual(&list).unwrap();
+    assert_eq!(report.servers.len(), 1);
+    assert_eq!(report.skipped, 2);
+    assert!(parse(&list).is_err());
+    assert!(parse_manual(&insecure).is_err());
+
+    let source = Some(Uuid::new_v4());
+    let mut config = Config::default();
+    let saved = URI.replace("@example.com:", "@other.example:");
+    merge(&mut config, parse(&saved).unwrap(), source);
+    merge_import(&mut config, report, source);
+    assert_eq!(config.servers.len(), 2);
 }
 #[test]
 fn ipv6_and_path() {

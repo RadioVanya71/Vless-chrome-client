@@ -4,7 +4,8 @@ use crate::{
     model::{self, ImportFeedback, Mode, Server, State, Subscription},
     protocol::{self, Core},
     proxy::{self, Route},
-    selection, subscription,
+    selection,
+    subscription::{self, ImportReport},
 };
 use std::{
     path::{Path, PathBuf},
@@ -27,7 +28,7 @@ pub enum Command {
     Chrome,
     Shutdown,
 }
-type Import = JoinHandle<Vec<(Option<Subscription>, anyhow::Result<Vec<Server>>)>>;
+type Import = JoinHandle<Vec<(Option<Subscription>, anyhow::Result<ImportReport>)>>;
 fn event(s: &Shared, text: &str) {
     s.lock().unwrap().event(text);
 }
@@ -178,10 +179,10 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                             last_attempt: model::now(),
                             last_success: 0,
                         };
-                        let result = subscription::download(text).await;
+                        let result = subscription::download_manual(text).await;
                         vec![(Some(sub), result)]
                     } else {
-                        vec![(None, subscription::parse(text))]
+                        vec![(None, subscription::parse_manual(text))]
                     }
                 }));
             }
@@ -220,16 +221,26 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                         }
                     }
                     match result {
-                        Ok(servers) => {
+                        Ok(report) => {
+                            let skipped = report.skipped;
                             if manual_import {
-                                s.import_feedback = Some(ImportFeedback::Success(servers.len()));
+                                s.import_feedback = Some(ImportFeedback::Success {
+                                    count: report.servers.len(),
+                                    skipped,
+                                });
                             }
-                            subscription::merge(
+                            subscription::merge_import(
                                 &mut s.config,
-                                servers,
+                                report,
                                 source.as_ref().map(|x| x.id),
                             );
-                            s.event("Список серверов обновлён");
+                            if skipped == 0 {
+                                s.event("Список серверов обновлён");
+                            } else {
+                                s.event(&format!(
+                                    "Подходящие серверы добавлены. Несовместимых записей: {skipped}"
+                                ));
+                            }
                         }
                         Err(err) => {
                             let message = format!("Импорт не выполнен: {err:#}");
