@@ -20,6 +20,45 @@ pub async fn probe(ep: &Endpoint, s: &Settings) -> Result<f64> {
     probe_with_client(ep, s, reqwest::Client::builder()).await
 }
 
+pub async fn observed_probe(
+    ep: &Endpoint,
+    settings: &Settings,
+    mut faults: tokio::sync::watch::Receiver<Option<&'static str>>,
+) -> Result<f64> {
+    faults.borrow_and_update();
+    let result = probe(ep, settings).await;
+    if let Err(err) = &result {
+        if faults.has_changed().unwrap_or(false) {
+            if let Some(label) = *faults.borrow() {
+                anyhow::bail!("{err}. Xray во время проверки: {label}");
+            }
+        }
+    }
+    result
+}
+
+fn request_failure(err: &reqwest::Error) -> &'static str {
+    use std::error::Error;
+    if err.is_timeout() {
+        return "истекло время ожидания HTTPS";
+    }
+    let mut cause = err.source();
+    while let Some(inner) = cause {
+        let description = inner.to_string().to_ascii_lowercase();
+        if description.contains("certificate") || description.contains("unknownissuer") {
+            return "не удалось проверить сертификат HTTPS-сайта";
+        }
+        if description.contains("socks connect error") {
+            return "не удалось установить соединение через локальный SOCKS5";
+        }
+        if description.contains("unexpected eof") || description.contains("connection reset") {
+            return "соединение закрыто до получения ответа HTTPS";
+        }
+        cause = inner.source();
+    }
+    "не получен ответ HTTPS через профиль"
+}
+
 async fn probe_with_client(
     ep: &Endpoint,
     s: &Settings,
@@ -60,13 +99,11 @@ async fn check_targets(client: &reqwest::Client, url: &str, backup: Option<&str>
 
 async fn request(client: &reqwest::Client, url: &str, check_page: bool) -> Result<f64> {
     let started = Instant::now();
-    let mut response = client.get(url).send().await.map_err(|err| {
-        if err.is_timeout() {
-            anyhow::anyhow!("истекло время ожидания")
-        } else {
-            anyhow::anyhow!("ошибка соединения через SOCKS5 или TLS")
-        }
-    })?;
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|err| anyhow::anyhow!(request_failure(&err)))?;
     let status = response.status();
     if check_page && status != reqwest::StatusCode::NO_CONTENT {
         ensure!(status.is_success(), "сайт вернул HTTP {}", status.as_u16());
@@ -142,7 +179,7 @@ pub async fn round(
             let _permit = limiter.acquire_owned().await.ok();
             let work = async {
                 let mut core = Core::start(&path, &s).await?;
-                let result = probe(&core.endpoint, &settings).await;
+                let result = observed_probe(&core.endpoint, &settings, core.faults.clone()).await;
                 core.stop().await;
                 match result {
                     Ok(ms) => Ok(ms),
@@ -206,7 +243,8 @@ mod tests {
             let mut core = Core::start(&xray, &server).await.unwrap();
             let trusted = reqwest::Client::builder()
                 .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap());
-            assert!(probe(&core.endpoint, &settings).await.is_err());
+            let failed = probe(&core.endpoint, &settings).await.unwrap_err();
+            assert!(failed.to_string().contains("сертификат"), "{failed}");
             probe_with_client(&core.endpoint, &settings, trusted)
                 .await
                 .expect("production health path must receive 204 over authenticated SOCKS");

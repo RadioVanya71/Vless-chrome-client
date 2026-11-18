@@ -111,9 +111,29 @@ fn manual_import_lists_incompatible_profiles_without_enabling_them() {
     let saved = URI.replace("@example.com:", "@other.example:");
     merge(&mut config, parse(&saved).unwrap(), source);
     merge_import(&mut config, report, source);
-    assert_eq!(config.servers.len(), 2);
+    assert_eq!(config.servers.len(), 1);
     assert_eq!(config.unavailable_profiles.len(), 2);
 }
+#[test]
+fn mixed_refresh_removes_revoked_credentials_only_for_this_source() {
+    let source = Some(Uuid::new_v4());
+    let mut c = Config::default();
+    merge(&mut c, parse(URI).unwrap(), source);
+    let expired = c.servers[0].id;
+    c.servers[0].auto = true;
+    merge(&mut c, parse(URI).unwrap(), None);
+    let new = URI.replace("000000000001@", "000000000002@");
+    let unsupported = URI.replace("type=tcp", "type=unknown");
+    let report = parse_manual(&format!("{new}\n{unsupported}")).unwrap();
+    merge_import(&mut c, report, source);
+    assert_eq!(c.servers.len(), 2);
+    assert!(c.servers.iter().all(|s| s.id != expired));
+    let updated = c.servers.iter().find(|s| s.source == source).unwrap();
+    assert_eq!(updated.user, parse_link(&new).unwrap().user);
+    assert!(!updated.auto);
+    assert_eq!(c.unavailable_profiles.len(), 1);
+}
+
 #[test]
 fn ipv6_and_path() {
     let s = parse_link(

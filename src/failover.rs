@@ -211,10 +211,17 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
         if importer.as_ref().is_some_and(|j| j.is_finished()) {
             if let Ok(results) = importer.take().unwrap().await {
                 let mut s = state.lock().unwrap();
-                for (mut source, result) in results {
+                for (mut source, mut result) in results {
                     if let Some(ref mut sub) = source {
                         if let Some(old) = s.config.subscriptions.iter().find(|x| x.url == sub.url)
                         {
+                            if result.as_ref().is_ok_and(|r| r.servers.is_empty())
+                                && s.config.servers.iter().any(|v| v.source == Some(old.id))
+                            {
+                                result = Err(anyhow::anyhow!(
+                                    "Нет совместимых серверов. Предыдущий список сохранён"
+                                ));
+                            }
                             sub.id = old.id;
                             sub.name = old.name.clone();
                             sub.last_success = old.last_success;
@@ -507,11 +514,11 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                                 let _permit = limiter.acquire_owned().await?;
                                 let mut core = Core::start(&path, &target).await?;
                                 if !manual
-                                    && health::probe(&core.endpoint, &settings).await.is_err()
+                                    && health::observed_probe(&core.endpoint, &settings, core.faults.clone()).await.is_err()
                                 {
                                     tokio::time::sleep(Duration::from_millis(300)).await;
                                     if let Err(reason) =
-                                        health::probe(&core.endpoint, &settings).await
+                                        health::observed_probe(&core.endpoint, &settings, core.faults.clone()).await
                                     {
                                         core.stop().await;
                                         return Err(reason);
@@ -535,13 +542,14 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
         if let Some((server, core)) = active.as_ref() {
             if active_probe.is_none() && Instant::now() >= next_active {
                 let ep = core.endpoint.clone();
+                let faults = core.faults.clone();
                 let settings = cfg.settings.clone();
                 let limiter = limiter.clone();
                 active_probe = Some((
                     server.id,
                     tokio::spawn(async move {
                         let _permit = limiter.acquire_owned().await.ok();
-                        health::probe(&ep, &settings)
+                        health::observed_probe(&ep, &settings, faults)
                             .await
                             .map_err(|e| e.to_string())
                     }),

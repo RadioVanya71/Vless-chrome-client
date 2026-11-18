@@ -300,14 +300,15 @@ fn unavailable_profile(link: &str, index: usize, error: &anyhow::Error) -> Unava
 }
 
 pub async fn download(address: &str) -> Result<ImportReport> {
-    download_entries(address, false).await
+    let report = download_manual(address).await?;
+    ensure!(
+        !report.servers.is_empty(),
+        "В ответе нет совместимых серверов. Предыдущий список сохранён"
+    );
+    Ok(report)
 }
 
 pub async fn download_manual(address: &str) -> Result<ImportReport> {
-    download_entries(address, true).await
-}
-
-async fn download_entries(address: &str, show_unavailable: bool) -> Result<ImportReport> {
     let url = Url::parse(address).map_err(|_| anyhow::anyhow!("Неверный адрес подписки"))?;
     ensure!(
         url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
@@ -350,7 +351,12 @@ async fn download_entries(address: &str, show_unavailable: bool) -> Result<Impor
         bytes.extend_from_slice(&c);
     }
     let text = String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("Подписка не UTF-8"))?;
-    parse_entries(&text, show_unavailable)
+    let report = parse_manual(&text)?;
+    ensure!(
+        !report.servers.is_empty() || report.unavailable.iter().any(|p| !p.address.is_empty()),
+        "Ответ не содержит распознаваемых адресов серверов"
+    );
+    Ok(report)
 }
 
 fn subscription_client(direct: bool, timeout_secs: u64) -> Result<reqwest::Client> {
@@ -368,6 +374,7 @@ pub fn merge(c: &mut Config, incoming: Vec<Server>, source: Option<Uuid>) {
 }
 
 pub fn merge_import(c: &mut Config, report: ImportReport, source: Option<Uuid>) {
+    let first_import = c.servers.is_empty() && c.primary.is_none();
     let mut updated = vec![];
     for mut s in report.servers {
         s.source = source;
@@ -384,9 +391,7 @@ pub fn merge_import(c: &mut Config, report: ImportReport, source: Option<Uuid>) 
     }
     if source.is_some() {
         c.unavailable_profiles.retain(|p| p.source != source);
-        if report.unavailable.is_empty() {
-            c.servers.retain(|s| s.source != source);
-        }
+        c.servers.retain(|s| s.source != source);
     }
     for mut profile in report.unavailable {
         profile.source = source;
@@ -404,6 +409,9 @@ pub fn merge_import(c: &mut Config, report: ImportReport, source: Option<Uuid>) 
         }
     }
     if !c.servers.iter().any(|s| Some(s.id) == c.primary) {
+        c.primary = None;
+    }
+    if first_import {
         c.primary = c.servers.first().map(|s| s.id);
     }
 }

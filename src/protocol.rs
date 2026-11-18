@@ -11,8 +11,9 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
     process::{Child, Command},
+    sync::watch,
 };
 use uuid::Uuid;
 use zeroize::Zeroize;
@@ -41,7 +42,7 @@ pub fn configuration(s: &Server, ep: &Endpoint) -> Value {
         }
         _ => {}
     }
-    json!({"log":{"loglevel":"none","access":"none","error":"none"},"inbounds":[{"listen":"127.0.0.1","port":ep.port,"protocol":"socks","settings":{"auth":"password","accounts":[{"user":ep.username,"pass":ep.password}],"udp":false}}],"outbounds":[{"tag":"vpn","protocol":"vless","settings":{"vnext":[{"address":s.host,"port":s.port,"users":[{"id":s.user.to_string(),"encryption":"none","flow":s.flow}]}]},"streamSettings":stream}]})
+    json!({"log":{"loglevel":"info","access":"none","dnsLog":false},"inbounds":[{"listen":"127.0.0.1","port":ep.port,"protocol":"socks","settings":{"auth":"password","accounts":[{"user":ep.username,"pass":ep.password}],"udp":false}}],"outbounds":[{"tag":"vpn","protocol":"vless","settings":{"vnext":[{"address":s.host,"port":s.port,"users":[{"id":s.user.to_string(),"encryption":"none","flow":s.flow}]}]},"streamSettings":stream}]})
 }
 pub fn command(path: &Path) -> Command {
     let mut c = Command::new(path);
@@ -58,8 +59,48 @@ pub fn command(path: &Path) -> Command {
     c.creation_flags(0x08000000);
     c
 }
+// Both pipes are drained, but only fixed diagnostic labels may reach the interface.
+fn fault_label(line: &[u8]) -> Option<&'static str> {
+    let text = std::str::from_utf8(line).ok()?;
+    const SIGNS: &[(&str, &str)] = &[
+        ("REALITY: received real certificate", "REALITY: сервер не подтвердил подлинность"),
+        ("REALITY: processed invalid connection", "REALITY: сервер не подтвердил подлинность"),
+        ("REALITY: failed to get fingerprint", "REALITY: отпечаток TLS не принят"),
+        ("x509:", "TLS до сервера: ошибка проверки сертификата"),
+        ("failed to decode response header", "VLESS: не получен корректный ответ сервера"),
+        ("bad handshake", "Транспорт: сервер отклонил рукопожатие"),
+        ("connection refused", "TCP: сервер отклонил соединение"),
+        ("no such host", "DNS: Xray не разрешил имя узла"),
+    ];
+    SIGNS.iter().find_map(|(sign, label)| text.contains(sign).then_some(*label))
+}
+
+async fn read_faults(pipe: impl AsyncRead + Unpin, tx: watch::Sender<Option<&'static str>>) {
+    let mut reader = BufReader::new(pipe);
+    let mut line = Vec::new();
+    while let Ok(bytes) = reader.fill_buf().await {
+        if bytes.is_empty() {
+            break;
+        }
+        let newline = bytes.iter().position(|b| *b == b'\n');
+        let n = newline.unwrap_or(bytes.len());
+        let keep = n.min(8192 - line.len());
+        line.extend_from_slice(&bytes[..keep]);
+        if newline.is_some() {
+            if let Some(label) = fault_label(&line) {
+                tx.send_replace(Some(label));
+            }
+            line.zeroize();
+            line.clear();
+        }
+        reader.consume(n + usize::from(newline.is_some()));
+    }
+    line.zeroize();
+}
+
 pub struct Core {
     pub endpoint: Endpoint,
+    pub faults: watch::Receiver<Option<&'static str>>,
     child: Child,
     #[cfg(windows)]
     _job: winjob::Job,
@@ -77,10 +118,19 @@ impl Core {
             drop(reservation);
             let mut child = command(path)
                 .args(["run", "-config", "stdin:", "-format", "json"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
                 .spawn()
                 .map_err(|_| anyhow::anyhow!("Не удалось запустить Xray"))?;
             #[cfg(windows)]
             let job = winjob::Job::attach(&child)?;
+            let (tx, faults) = watch::channel(None);
+            if let Some(pipe) = child.stdout.take() {
+                tokio::spawn(read_faults(pipe, tx.clone()));
+            }
+            if let Some(pipe) = child.stderr.take() {
+                tokio::spawn(read_faults(pipe, tx));
+            }
             let mut stdin = child
                 .stdin
                 .take()
@@ -94,6 +144,7 @@ impl Core {
             }
             let mut core = Self {
                 endpoint: ep,
+                faults,
                 child,
                 #[cfg(windows)]
                 _job: job,

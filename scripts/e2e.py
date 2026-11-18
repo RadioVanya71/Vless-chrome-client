@@ -14,8 +14,16 @@ import uuid
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(204)
-        self.end_headers()
+        if self.path == '/browser-check':
+            body = b'<html><body>vless-browser-route-verified</body></html>'
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(204)
+            self.end_headers()
     def log_message(self, *_):
         pass
 
@@ -41,13 +49,15 @@ def main():
         server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         server.socket = context.wrap_socket(server.socket, server_side=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        web = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=web.serve_forever, daemon=True).start()
         tls_port = server.server_port
         values = dict(line.split(': ', 1) for line in subprocess.check_output([xray, 'x25519'], text=True).splitlines() if ': ' in line)
         public = values.get('Password (PublicKey)', values.get('Password', values.get('PublicKey')))
         private = values['PrivateKey']
         proxy_port, untrusted_port = free_port(), free_port()
         first, vision = str(uuid.uuid4()), str(uuid.uuid4())
-        config = {'log': {'loglevel': 'none'}, 'inbounds': [
+        config = {'dns': {'hosts': {'browser.vless.test': '127.0.0.1'}}, 'log': {'loglevel': 'none'}, 'inbounds': [
             {'listen': '127.0.0.1', 'port': proxy_port, 'protocol': 'vless',
              'settings': {'clients': [{'id': first}, {'id': vision, 'flow': 'xtls-rprx-vision'}], 'decryption': 'none'},
              'streamSettings': {'network': 'tcp', 'security': 'reality', 'realitySettings': {
@@ -57,8 +67,8 @@ def main():
              'settings': {'clients': [{'id': first}], 'decryption': 'none'},
              'streamSettings': {'network': 'tcp', 'security': 'tls', 'tlsSettings': {'certificates': [
                  {'certificateFile': str(cert), 'keyFile': str(key)}]}}}],
-            'outbounds': [{'protocol': 'freedom', 'settings': {'finalRules': [
-                {'action': 'allow', 'network': 'tcp', 'ip': ['127.0.0.1/32'], 'port': str(tls_port)}]}}]}
+            'outbounds': [{'protocol': 'freedom', 'settings': {'domainStrategy': 'UseIP', 'finalRules': [
+                {'action': 'allow', 'network': 'tcp', 'ip': ['127.0.0.1/32'], 'port': f'{tls_port},{web.server_port}'}]}}]}
         peer = subprocess.Popen([xray, 'run', '-config', 'stdin:', '-format', 'json'], stdin=subprocess.PIPE,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
@@ -77,6 +87,7 @@ def main():
             base = f'@127.0.0.1:{proxy_port}?type=tcp&security=reality&sni=localhost&fp=chrome&pbk={public}&sid=abcd'
             env = dict(os.environ, XRAY_BINARY=xray, VLESS_TEST_CA=str(cert),
                        VLESS_TEST_TARGET=f'https://127.0.0.1:{tls_port}/generate_204',
+                       VLESS_BROWSER_TARGET=f'http://browser.vless.test:{web.server_port}/browser-check',
                        VLESS_TEST_URI='vless://'+first+base,
                        VLESS_TEST_VISION_URI='vless://'+vision+base+'&flow=xtls-rprx-vision',
                        VLESS_TEST_UNTRUSTED_URI=f'vless://{first}@127.0.0.1:{untrusted_port}?type=tcp&security=tls&sni=localhost')
@@ -90,6 +101,7 @@ def main():
             except subprocess.TimeoutExpired:
                 peer.kill(); peer.wait()
             server.shutdown(); server.server_close()
+            web.shutdown(); web.server_close()
 
 if __name__ == '__main__':
     main()

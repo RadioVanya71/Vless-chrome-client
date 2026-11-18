@@ -76,6 +76,15 @@ async fn tls_verification_enforced() {
         .build()
         .unwrap();
     assert!(client.get("https://example.com").send().await.is_err());
+    let reported = tokio::time::timeout(
+        Duration::from_secs(12),
+        core.faults.wait_for(|label| label.is_some()),
+    )
+    .await
+    .expect("missing diagnostic from Xray")
+    .unwrap();
+    assert_eq!(*reported, Some("TLS до сервера: ошибка проверки сертификата"));
+    drop(reported);
     core.stop().await;
 }
 
@@ -140,7 +149,36 @@ async fn manual_route_survives_an_untrusted_probe_site() {
         .build()
         .unwrap();
     assert_eq!(client.get(&target).send().await.unwrap().status(), 204);
+    #[cfg(windows)]
+    verify_chrome_route().await;
     tx.send(Command::Shutdown).await.unwrap();
     worker.await.unwrap();
     assert!(client.get(&target).send().await.is_err());
+}
+
+#[cfg(windows)]
+async fn verify_chrome_route() {
+    use vless_chrome_client::{chrome, model::Settings};
+
+    let target = std::env::var("VLESS_BROWSER_TARGET").unwrap();
+    let folder = PathBuf::from(std::env::var_os("VLESS_TEST_CA").unwrap())
+        .parent()
+        .unwrap()
+        .join("chrome-fixture");
+    let mut args = chrome::args(&folder);
+    args.retain(|arg| arg != "chrome://version" && arg != "--new-window");
+    let browser = chrome::discover(&Settings::default()).expect("Google Chrome on Windows runner");
+    let output = tokio::time::timeout(
+        Duration::from_secs(45),
+        tokio::process::Command::new(browser)
+            .args(args)
+            .args(["--headless", "--dump-dom", &target])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("Chrome timed out")
+    .unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("vless-browser-route-verified"));
 }
