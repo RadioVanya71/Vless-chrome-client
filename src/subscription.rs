@@ -24,10 +24,8 @@ pub fn parse_link(input: &str) -> Result<Server> {
         .ok_or_else(|| anyhow::anyhow!("Нет адреса сервера"))?
         .trim_matches(['[', ']'])
         .to_owned();
-    let port = u
-        .port()
-        .filter(|p| *p > 0)
-        .ok_or_else(|| anyhow::anyhow!("Нет порта"))?;
+    let port = u.port().unwrap_or(443);
+    ensure!(port > 0, "Неверный порт");
     let user = Uuid::parse_str(u.username()).map_err(|_| anyhow::anyhow!("Неверный UUID"))?;
     let mut q = HashMap::new();
     for (k, v) in u.query_pairs() {
@@ -39,6 +37,7 @@ pub fn parse_link(input: &str) -> Result<Server> {
                 "encryption",
                 "sni",
                 "serverName",
+                "peer",
                 "fp",
                 "pbk",
                 "sid",
@@ -98,8 +97,29 @@ pub fn parse_link(input: &str) -> Result<Server> {
     );
     let public_key = get("pbk", "");
     let short_id = get("sid", "");
-    let sni = get("sni", &get("serverName", &host));
-    let fingerprint = get("fp", "chrome");
+    let ws_host = get("host", "");
+    let mut explicit_names = ["peer", "sni", "serverName"]
+        .iter()
+        .filter_map(|key| q.get(*key).map(String::as_str))
+        .filter(|name| !name.is_empty());
+    let explicit = explicit_names.next();
+    ensure!(
+        explicit_names.all(|other| Some(other) == explicit),
+        "В ссылке указаны разные имена сервера TLS"
+    );
+    let ws_domain = ws_host.split(':').next().unwrap_or_default();
+    let ws_uses_ip = transport == "ws"
+        && security == "tls"
+        && host.parse::<std::net::IpAddr>().is_ok()
+        && matches!(url::Host::parse(ws_domain), Ok(url::Host::Domain(_)));
+    let sni = explicit
+        .unwrap_or(if ws_uses_ip { ws_domain } else { &host })
+        .to_owned();
+    let fingerprint = q
+        .get("fp")
+        .filter(|fp| !fp.is_empty())
+        .cloned()
+        .unwrap_or_else(|| "chrome".into());
     if security == "reality" {
         ensure!(
             b64::URL_SAFE_NO_PAD
@@ -150,7 +170,7 @@ pub fn parse_link(input: &str) -> Result<Server> {
         short_id,
         flow,
         path: get("path", "/"),
-        ws_host: get("host", ""),
+        ws_host,
         service_name: get("serviceName", ""),
         authority: get("authority", ""),
         multi_mode: mode == "multi",

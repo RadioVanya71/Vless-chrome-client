@@ -143,7 +143,15 @@ async fn peer_diagnostic(server: &Server) -> &'static str {
 }
 
 pub fn short_reason(reason: &str) -> &'static str {
-    if reason.starts_with("TCP доступен") {
+    if reason.contains("Xray во время проверки: REALITY:") {
+        "Ошибка REALITY"
+    } else if reason.contains("Xray во время проверки: TLS до сервера:") {
+        "TLS сервера"
+    } else if reason.contains("Xray во время проверки: VLESS:") {
+        "Ошибка VLESS"
+    } else if reason.contains("сертификат HTTPS-сайта") {
+        "TLS сайта"
+    } else if reason.starts_with("TCP доступен") {
         "TCP есть · HTTPS ×"
     } else if reason.starts_with("DNS сервера") {
         "Ошибка DNS"

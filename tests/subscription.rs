@@ -71,6 +71,30 @@ fn reality_accepts_additional_xray_presets() {
     assert!(parse_link(&uri.replace("type=tcp", "type=tcp&fp=unknown")).is_err());
 }
 #[test]
+fn compatible_tls_names_and_defaults_reach_the_xray_outbound() {
+    let base = "vless://00000000-0000-0000-0000-000000000001@192.0.2.1";
+    let ws = format!("{base}?security=tls&type=ws&host=cdn.example:443&sni=");
+    let server = parse_link(&ws).unwrap();
+    assert_eq!(server.sni, "cdn.example");
+    assert_eq!(server.port, 443);
+    assert_eq!(server.ws_host, "cdn.example:443");
+    let server = parse_link(&format!("{ws}&peer=origin.example")).unwrap();
+    assert_eq!(server.sni, "origin.example");
+    assert!(parse_link(&ws.replace("sni=", "sni=one.example&peer=two.example")).is_err());
+    let reality = format!("{base}?security=reality&peer=front.example&fp=&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+    let server = parse_link(&reality).unwrap();
+    let ep = Endpoint {
+        port: 1080,
+        username: "test".into(),
+        password: "test".into(),
+    };
+    let cfg = configuration(&server, &ep);
+    let settings = &cfg["outbounds"][0]["streamSettings"]["realitySettings"];
+    assert_eq!(settings["serverName"], "front.example");
+    assert_eq!(settings["fingerprint"], "chrome");
+}
+
+#[test]
 fn reality_key_rejected() {
     assert!(parse_link(&URI.replace("security=tls", "security=reality&pbk=bad")).is_err());
 }
