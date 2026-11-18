@@ -112,7 +112,8 @@ pub fn short_reason(reason: &str) -> &'static str {
         "Ошибка DNS"
     } else if reason.starts_with("TCP-порт") {
         "Нет TCP"
-    } else if reason.starts_with("Таймаут") || reason.contains("время ожидания") {
+    } else if reason.starts_with("Таймаут") || reason.contains("время ожидания")
+    {
         "Таймаут"
     } else if reason.contains("Xray") {
         "Сбой Xray"

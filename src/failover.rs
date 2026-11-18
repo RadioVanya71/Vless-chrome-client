@@ -90,6 +90,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
     let mut importer: Option<Import> = None;
     let mut manual_import = false;
     let mut active_probe: Option<(Uuid, JoinHandle<health::Measurement>)> = None;
+    let mut manual_retry = None;
     let mut next_check = Instant::now();
     let mut next_active = Instant::now();
     let mut force_all = false;
@@ -104,6 +105,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
         match cmd {
             Some(Command::Shutdown) => break,
             Some(Command::Connect) => {
+                manual_retry = None;
                 let mut s = state.lock().unwrap();
                 if core_ok {
                     s.desired = true;
@@ -301,7 +303,10 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
         };
         let leaving_manual = previous_mode == Mode::Manual && cfg.mode != Mode::Manual;
         previous_mode = cfg.mode;
-        if active.as_ref().is_some_and(|(s, _)| !allowed(s) || leaving_manual) {
+        if active
+            .as_ref()
+            .is_some_and(|(s, _)| !allowed(s) || leaving_manual)
+        {
             close_route(&route_tx);
             if let Some((_, mut c)) = active.take() {
                 c.stop().await;
@@ -377,6 +382,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
             let (server, j) = switching.take().unwrap();
             match j.await {
                 Ok(Ok(core)) => {
+                    manual_retry = None;
                     let generation = route_tx.borrow().generation + 1;
                     route_tx.send_replace(Route {
                         endpoint: Some(core.endpoint.clone()),
@@ -414,6 +420,9 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                     };
                     let mut s = state.lock().unwrap();
                     let q = s.quality.entry(server.id).or_default();
+                    if cfg.mode == Mode::Manual {
+                        manual_retry = Some((server.id, Instant::now() + Duration::from_secs(3)));
+                    }
                     q.failed_switches += 1;
                     q.record_probe(Err(reason.clone()), now, &cfg.settings);
                     q.cooldown_until = now + cfg.settings.cooldown_secs;
@@ -429,6 +438,9 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
             if let Some((server, core)) = active.as_mut() {
                 if !core.alive() {
                     core_exited = true;
+                    if cfg.mode == Mode::Manual {
+                        manual_retry = Some((server.id, Instant::now() + Duration::from_secs(3)));
+                    }
                     close_route(&route_tx);
                     let mut s = state.lock().unwrap();
                     s.quality.entry(server.id).or_default().failure_streak =
@@ -473,12 +485,16 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                     .and_then(|id| cfg.servers.iter().find(|s| s.id == id))
                     .cloned();
                 if let Some(server) = candidate {
-                    let cooled = state
-                        .lock()
-                        .unwrap()
-                        .quality
-                        .get(&server.id)
-                        .is_some_and(|q| q.cooldown_until > now);
+                    let cooled = if cfg.mode == Mode::Manual {
+                        manual_retry.is_some_and(|(id, at)| id == server.id && at > Instant::now())
+                    } else {
+                        state
+                            .lock()
+                            .unwrap()
+                            .quality
+                            .get(&server.id)
+                            .is_some_and(|q| q.cooldown_until > now)
+                    };
                     if !cooled {
                         let path = path.clone();
                         let settings = cfg.settings.clone();
@@ -490,7 +506,9 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                             tokio::spawn(async move {
                                 let _permit = limiter.acquire_owned().await?;
                                 let mut core = Core::start(&path, &target).await?;
-                                if !manual && health::probe(&core.endpoint, &settings).await.is_err() {
+                                if !manual
+                                    && health::probe(&core.endpoint, &settings).await.is_err()
+                                {
                                     tokio::time::sleep(Duration::from_millis(300)).await;
                                     if let Err(reason) =
                                         health::probe(&core.endpoint, &settings).await

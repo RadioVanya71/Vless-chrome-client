@@ -105,6 +105,13 @@ async fn manual_route_survives_an_untrusted_probe_site() {
         ..Config::default()
     };
     let state = Arc::new(Mutex::new(State::new(config)));
+    state
+        .lock()
+        .unwrap()
+        .quality
+        .entry(id)
+        .or_default()
+        .cooldown_until = u64::MAX;
     let (tx, rx) = tokio::sync::mpsc::channel(8);
     let worker = tokio::spawn(failover::run(state.clone(), rx, std::env::temp_dir(), path));
     tx.send(Command::Connect).await.unwrap();

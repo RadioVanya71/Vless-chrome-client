@@ -131,7 +131,10 @@ impl App {
             egui::TopBottomPanel::top("compact-navigation").show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for page in Page::ALL {
-                        if ui.selectable_label(self.page == page, page.label()).clicked() {
+                        if ui
+                            .selectable_label(self.page == page, page.label())
+                            .clicked()
+                        {
                             self.page = page;
                             self.notice = None;
                         }
@@ -417,7 +420,10 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
     page_title(ui, "Подключение", "VLESS в отдельном профиле Google Chrome");
     let mut destination = None;
     card(ui, HERO, |ui| {
-        let confirmed = s.current.and_then(|id| s.quality.get(&id)).and_then(|q| q.current_ms);
+        let confirmed = s
+            .current
+            .and_then(|id| s.quality.get(&id))
+            .and_then(|q| q.current_ms);
         let color = if s.current.is_some() && confirmed.is_some() {
             GOOD
         } else if s.desired {
@@ -491,7 +497,9 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
         muted(
             ui,
             match s.config.mode {
-                Mode::Manual => "Chrome использует выбранный профиль даже при ошибке проверки сайта.",
+                Mode::Manual => {
+                    "Chrome использует выбранный профиль даже при ошибке проверки сайта."
+                }
                 Mode::Automatic => "Клиент переключается между серверами, отмеченными в списке.",
                 Mode::Backup => {
                     "Переключение только при отказе. Отметьте основной сервер и резервные."
@@ -525,10 +533,7 @@ struct ServerColumns {
 impl ServerColumns {
     fn new(row: egui::Rect) -> Self {
         let cell = |left, right| {
-            egui::Rect::from_min_max(
-                egui::pos2(left, row.top()),
-                egui::pos2(right, row.bottom()),
-            )
+            egui::Rect::from_min_max(egui::pos2(left, row.top()), egui::pos2(right, row.bottom()))
         };
         let end = row.right() - 10.0;
         let status = end - if row.width() < 490.0 { 125.0 } else { 165.0 };
@@ -548,7 +553,11 @@ fn row_label(ui: &mut egui::Ui, rect: egui::Rect, text: RichText) -> egui::Respo
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     cell.set_clip_rect(rect.intersect(ui.clip_rect()));
-    cell.add(egui::Label::new(text).truncate().sense(egui::Sense::click()))
+    cell.add(
+        egui::Label::new(text)
+            .truncate()
+            .sense(egui::Sense::click()),
+    )
 }
 
 fn servers(
@@ -681,9 +690,13 @@ fn servers(
                 *details = (Some(server.id) != *details).then_some(server.id);
             }
             let hint = q.last_error.as_deref().unwrap_or("HTTPS через VLESS");
-            if row_label(ui, cols.status, RichText::new(result).size(13.0).color(color))
-                .on_hover_text(hint)
-                .clicked()
+            if row_label(
+                ui,
+                cols.status,
+                RichText::new(result).size(13.0).color(color),
+            )
+            .on_hover_text(hint)
+            .clicked()
             {
                 *details = (Some(server.id) != *details).then_some(server.id);
             }
