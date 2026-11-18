@@ -39,7 +39,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: VLESS-Chrome-Client-Windows-x64
-          path: VLESS-Chrome-Client-Windows-x64.zip
+          path: dist/
           if-no-files-found: error
   protocol-integration:
     runs-on: ubuntu-latest
