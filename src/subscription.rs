@@ -186,7 +186,7 @@ fn normalize_security(s: &mut Server) -> Result<()> {
     ensure!(
         matches!(
             s.fingerprint.as_str(),
-            "chrome" | "firefox" | "safari" | "ios" | "edge" | "random" | "randomized"
+            "chrome" | "firefox" | "safari" | "ios" | "edge" | "qq" | "random" | "randomized"
         ),
         "Неподдерживаемый отпечаток TLS для REALITY"
     );

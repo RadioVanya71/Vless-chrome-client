@@ -64,7 +64,7 @@ fn vision_ws_rejected() {
 fn reality_accepts_additional_xray_presets() {
     let params = "security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     let uri = URI.replace("security=tls", params);
-    for fp in ["ios", "edge", "random", "randomized"] {
+    for fp in ["ios", "edge", "qq", "random", "randomized"] {
         let server = parse_link(&uri.replace("type=tcp", &format!("type=tcp&fp={fp}"))).unwrap();
         assert_eq!(server.fingerprint, fp);
     }

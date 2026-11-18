@@ -30,7 +30,9 @@ async fn reality_and_vision_through_gateway() {
     let reality = std::env::var("VLESS_TEST_URI").unwrap();
     let vision = std::env::var("VLESS_TEST_VISION_URI").unwrap();
     let compatibility = vision.replace("security=reality", "security=tls");
-    for (i, uri) in [reality, vision, compatibility].iter().enumerate() {
+    let qq = vision.replace("fp=chrome", "fp=qq");
+    assert_ne!(qq, vision);
+    for (i, uri) in [reality, vision, compatibility, qq].iter().enumerate() {
         let s = parse_link(uri).unwrap();
         let core = Core::start(&path, &s).await.unwrap();
         tx.send_replace(Route {
