@@ -27,11 +27,11 @@ async fn reality_and_vision_through_gateway() {
         .unwrap();
     assert!(client.get(&target).send().await.is_err());
     let mut previous: Option<Core> = None;
-    for (i, key) in ["VLESS_TEST_URI", "VLESS_TEST_VISION_URI"]
-        .iter()
-        .enumerate()
-    {
-        let s = parse_link(&std::env::var(key).unwrap()).unwrap();
+    let reality = std::env::var("VLESS_TEST_URI").unwrap();
+    let vision = std::env::var("VLESS_TEST_VISION_URI").unwrap();
+    let compatibility = vision.replace("security=reality", "security=tls");
+    for (i, uri) in [reality, vision, compatibility].iter().enumerate() {
+        let s = parse_link(uri).unwrap();
         let core = Core::start(&path, &s).await.unwrap();
         tx.send_replace(Route {
             endpoint: Some(core.endpoint.clone()),

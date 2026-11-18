@@ -214,3 +214,41 @@ fn no_direct_or_insecure_route() {
     assert_eq!(cfg["inbounds"][0]["listen"], "127.0.0.1");
     assert_eq!(cfg["inbounds"][0]["settings"]["udp"], false);
 }
+
+#[test]
+fn tls_with_reality_key_is_never_run_as_plain_tls() {
+    use vless_chrome_client::subscription::normalize_saved_profiles;
+
+    let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let legacy = URI.replace("security=tls", &format!("security=tls&pbk={key}&sid=abcd,ef"));
+    let prepared = parse_link(&legacy).unwrap();
+    let explicit = parse_link(&legacy.replace("security=tls", "security=reality")).unwrap();
+    assert_eq!(prepared.security, "reality");
+    assert_eq!(prepared.short_id, "abcd");
+    assert!(prepared.connection_differences(&explicit).is_empty());
+    assert!(parse_link(&legacy.replace(key, "invalid")).is_err());
+    assert!(parse_link(&legacy.replace("type=tcp", "type=ws")).is_err());
+    let mut previous = prepared.clone();
+    previous.security = "tls".into();
+    previous.short_id = "abcd,ef".into();
+    let mut other = previous.clone();
+    other.id = Uuid::new_v4();
+    other.public_key = "invalid".into();
+    let bad_id = other.id;
+    let mut c = Config {
+        primary: Some(bad_id),
+        servers: vec![previous, other],
+        ..Config::default()
+    };
+    normalize_saved_profiles(&mut c);
+    normalize_saved_profiles(&mut c);
+    assert_eq!(c.servers.len(), 1);
+    assert!(c.servers[0].same_endpoint(&prepared));
+    assert_eq!(c.servers[0].id, prepared.id);
+    assert!(c.primary.is_none());
+    assert_eq!(c.unavailable_profiles.len(), 1);
+    assert_eq!(c.unavailable_profiles[0].id, bad_id);
+    let changed = parse_link(&legacy.replace("000000000001@", "000000000002@")).unwrap();
+    assert_eq!(prepared.connection_differences(&changed), vec!["UUID"]);
+    assert_eq!(parse_link(URI).unwrap().security, "tls");
+}

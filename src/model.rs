@@ -35,6 +35,35 @@ impl Server {
             .filter(|x| !x.is_empty())
             .unwrap_or(&self.name)
     }
+    pub fn connection_differences(&self, other: &Self) -> Vec<&'static str> {
+        let reality = self.security == "reality" || other.security == "reality";
+        let tls = self.security == "tls" || other.security == "tls";
+        let ws = self.transport == "ws" || other.transport == "ws";
+        let grpc = self.transport == "grpc" || other.transport == "grpc";
+        [
+            ("адрес", self.host != other.host),
+            ("порт", self.port != other.port),
+            ("UUID", self.user != other.user),
+            ("транспорт", self.transport != other.transport),
+            ("TLS / REALITY", self.security != other.security),
+            ("flow", self.flow != other.flow),
+            ("SNI", self.sni != other.sni),
+            ("отпечаток TLS", self.fingerprint != other.fingerprint),
+            ("ALPN", tls && self.alpn != other.alpn),
+            ("публичный ключ REALITY", reality && self.public_key != other.public_key),
+            ("short ID", reality && self.short_id != other.short_id),
+            ("spiderX", reality && self.spider_x != other.spider_x),
+            ("ML-DSA", reality && self.mldsa65_verify != other.mldsa65_verify),
+            ("путь WS", ws && self.path != other.path),
+            ("Host WS", ws && self.ws_host != other.ws_host),
+            ("сервис gRPC", grpc && self.service_name != other.service_name),
+            ("authority gRPC", grpc && self.authority != other.authority),
+            ("режим gRPC", grpc && self.multi_mode != other.multi_mode),
+        ]
+        .into_iter()
+        .filter_map(|(name, different)| different.then_some(name))
+        .collect()
+    }
     pub fn same_endpoint(&self, other: &Self) -> bool {
         let mut a = self.clone();
         let mut b = other.clone();

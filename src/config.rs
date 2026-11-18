@@ -31,6 +31,7 @@ pub fn load(dir: &Path) -> Result<Config> {
     let mut c = result.map_err(|_| anyhow::anyhow!("Повреждена конфигурация"))?;
     ensure!(c.version == 1, "Неизвестная версия настроек");
     c.settings.normalize();
+    crate::subscription::normalize_saved_profiles(&mut c);
     Ok(c)
 }
 pub fn save(dir: &Path, c: &Config) -> Result<()> {

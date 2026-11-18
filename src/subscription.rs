@@ -86,10 +86,6 @@ pub fn parse_link(input: &str) -> Result<Server> {
         ["tls", "reality"].contains(&security.as_str()),
         "Нужен TLS или REALITY"
     );
-    ensure!(
-        !(security == "reality" && transport == "ws"),
-        "REALITY/WS не поддерживается"
-    );
     let flow = get("flow", "");
     ensure!(
         flow.is_empty() || (flow == "xtls-rprx-vision" && transport == "tcp"),
@@ -120,28 +116,6 @@ pub fn parse_link(input: &str) -> Result<Server> {
         .filter(|fp| !fp.is_empty())
         .cloned()
         .unwrap_or_else(|| "chrome".into());
-    if security == "reality" {
-        ensure!(
-            b64::URL_SAFE_NO_PAD
-                .decode(&public_key)
-                .is_ok_and(|v| v.len() == 32),
-            "Неверный REALITY key"
-        );
-        ensure!(
-            short_id.len() <= 16
-                && short_id.len() % 2 == 0
-                && short_id.bytes().all(|c| c.is_ascii_hexdigit()),
-            "Неверный short ID"
-        );
-        ensure!(!sni.is_empty(), "Пустое имя сервера SNI для REALITY");
-        ensure!(
-            matches!(
-                fingerprint.as_str(),
-                "chrome" | "firefox" | "safari" | "ios" | "edge" | "random" | "randomized"
-            ),
-            "Неподдерживаемый отпечаток TLS для REALITY"
-        );
-    }
     let mode = get("mode", "gun");
     ensure!(
         ["gun", "multi"].contains(&mode.as_str()),
@@ -153,7 +127,7 @@ pub fn parse_link(input: &str) -> Result<Server> {
         .filter(|c| !c.is_control())
         .take(100)
         .collect();
-    Ok(Server {
+    let mut server = Server {
         id: Uuid::new_v4(),
         name,
         custom_name: None,
@@ -181,7 +155,58 @@ pub fn parse_link(input: &str) -> Result<Server> {
             .collect(),
         spider_x: get("spx", "/"),
         mldsa65_verify: get("pqv", ""),
-    })
+    };
+    normalize_security(&mut server)?;
+    Ok(server)
+}
+
+fn normalize_security(s: &mut Server) -> Result<()> {
+    if s.security == "tls" && !s.public_key.is_empty() {
+        s.security = "reality".into();
+    }
+    if s.security != "reality" {
+        return Ok(());
+    }
+    ensure!(s.transport != "ws", "REALITY/WS не поддерживается");
+    ensure!(
+        b64::URL_SAFE_NO_PAD.decode(&s.public_key).is_ok_and(|v| v.len() == 32),
+        "Неверный REALITY key"
+    );
+    let valid_sid = |sid: &str| {
+        sid.len() <= 16 && sid.len() % 2 == 0 && sid.bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    ensure!(s.short_id.split(',').all(valid_sid), "Неверный short ID");
+    if let Some(end) = s.short_id.find(',') {
+        s.short_id.truncate(end);
+    }
+    ensure!(!s.sni.is_empty(), "Пустое имя сервера SNI для REALITY");
+    ensure!(
+        matches!(
+            s.fingerprint.as_str(),
+            "chrome" | "firefox" | "safari" | "ios" | "edge" | "random" | "randomized"
+        ),
+        "Неподдерживаемый отпечаток TLS для REALITY"
+    );
+    Ok(())
+}
+
+pub fn normalize_saved_profiles(c: &mut Config) {
+    c.servers.retain_mut(|server| match normalize_security(server) {
+        Ok(()) => true,
+        Err(err) => {
+            c.unavailable_profiles.push(UnavailableProfile {
+                id: server.id,
+                source: server.source,
+                label: server.label().into(),
+                address: format!("{}:{}", server.host, server.port),
+                reason: err.to_string(),
+            });
+            if c.primary == Some(server.id) {
+                c.primary = None;
+            }
+            false
+        }
+    });
 }
 pub struct ImportReport {
     pub servers: Vec<Server>,
