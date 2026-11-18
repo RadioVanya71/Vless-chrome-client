@@ -290,8 +290,8 @@ impl eframe::App for App {
                     .auto_shrink([false, false])
                     .show(ui, |ui| match self.page {
                         Page::Connection => {
-                            if connection(ui, &mut s, &mut cmds) {
-                                self.page = Page::Subscriptions;
+                            if let Some(page) = connection(ui, &mut s, &mut cmds) {
+                                self.page = page;
                             }
                         }
                         Page::Servers => {
@@ -370,9 +370,27 @@ fn age(timestamp: Option<u64>) -> String {
     }
 }
 
-fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> bool {
+fn setup_action(s: &State) -> Option<(Page, &'static str)> {
+    if s.config.servers.is_empty() {
+        return Some((Page::Subscriptions, "Добавить сервер"));
+    }
+    let servers = &s.config.servers;
+    let primary = servers.iter().find(|v| Some(v.id) == s.config.primary);
+    match s.config.mode {
+        Mode::Manual if primary.is_none() => Some((Page::Servers, "Выбрать сервер")),
+        Mode::Automatic if !servers.iter().any(|v| v.auto) => {
+            Some((Page::Servers, "Выбрать серверы для авто"))
+        }
+        Mode::Backup if primary.is_none_or(|v| !v.auto) => {
+            Some((Page::Servers, "Выбрать основной сервер"))
+        }
+        _ => None,
+    }
+}
+
+fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Option<Page> {
     page_title(ui, "Подключение", "VLESS в отдельном профиле Google Chrome");
-    let mut open_import = false;
+    let mut destination = None;
     card(ui, HERO, |ui| {
         let color = if s.current.is_some() {
             GOOD
@@ -403,8 +421,10 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> bool
                 if ui.button("Отключить").clicked() {
                     cmds.push(Command::Disconnect);
                 }
-            } else if s.config.servers.is_empty() {
-                open_import = ui.add(action("Добавить сервер")).clicked();
+            } else if let Some((page, label)) = setup_action(s) {
+                if ui.add(action(label)).clicked() {
+                    destination = Some(page);
+                }
             } else if ui
                 .add_enabled(s.proxy_ready, action("Подключить"))
                 .clicked()
@@ -458,7 +478,7 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> bool
         ui.label("Флаги запуска ограничивают DNS, QUIC и WebRTC UDP. Политики и расширения Chrome могут влиять на маршрутизацию.");
         ui.label("Параметры запуска можно проверить на chrome://version, политики — на chrome://policy.");
     });
-    open_import
+    destination
 }
 
 fn latency(quality: Option<&Quality>) -> f64 {
