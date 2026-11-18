@@ -95,14 +95,14 @@ impl App {
             v.extreme_bg_color = FIELD;
             v.override_text_color = Some(TEXT);
             v.selection.bg_fill = ACTIVE_NAV;
-            v.selection.stroke = egui::Stroke::new(1.0, ACCENT);
+            v.selection.stroke = egui::Stroke::new(1.0_f32, ACCENT);
             v.widgets.noninteractive.fg_stroke.color = MUTED;
             v.widgets.inactive.bg_fill = FIELD;
             v.widgets.inactive.weak_bg_fill = SURFACE;
-            v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, BORDER);
+            v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
             v.widgets.hovered.bg_fill = ACTIVE_NAV;
             v.widgets.hovered.weak_bg_fill = ACTIVE_NAV;
-            v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, ACCENT);
+            v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
             for widget in [
                 &mut v.widgets.inactive,
                 &mut v.widgets.hovered,
@@ -132,7 +132,7 @@ impl App {
                 egui::Frame::new()
                     .fill(RAIL)
                     .inner_margin(egui::Margin::same(16))
-                    .stroke(egui::Stroke::new(1.0, BORDER)),
+                    .stroke(egui::Stroke::new(1.0_f32, BORDER)),
             )
             .show(ctx, |ui| {
                 ui.add_space(8.0);
@@ -325,7 +325,7 @@ fn card<T>(ui: &mut egui::Ui, fill: Color32, render: impl FnOnce(&mut egui::Ui) 
         .fill(fill)
         .inner_margin(egui::Margin::same(16))
         .corner_radius(egui::CornerRadius::same(14))
-        .stroke(egui::Stroke::new(1.0, BORDER))
+        .stroke(egui::Stroke::new(1.0_f32, BORDER))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             render(ui)
