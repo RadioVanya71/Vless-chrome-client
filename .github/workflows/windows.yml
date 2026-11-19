@@ -37,7 +37,7 @@ jobs:
         shell: pwsh
         run: |
           $env:XRAY_BINARY = (Resolve-Path runtime/xray.exe).Path
-          python scripts/e2e.py
+          python scripts/e2e.py --test-qq-peer
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build portable application
         shell: pwsh
@@ -66,7 +66,7 @@ jobs:
       - name: Local REALITY, Vision and TLS rejection
         env:
           XRAY_BINARY: ${{ github.workspace }}/runtime/xray
-        run: python3 scripts/e2e.py
+        run: python3 scripts/e2e.py --test-qq-peer
       - name: Check the first-run window
         timeout-minutes: 6
         run: |

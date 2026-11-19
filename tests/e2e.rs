@@ -30,6 +30,7 @@ async fn reality_and_vision_through_gateway() {
     let reality = std::env::var("VLESS_TEST_URI").unwrap();
     let vision = std::env::var("VLESS_TEST_VISION_URI").unwrap();
     let compatibility = vision.replace("security=reality", "security=tls");
+    let compatible_peer = std::env::var("VLESS_QQ_PEER").unwrap() == "compatible";
     let qq = vision.replace("fp=chrome", "fp=qq");
     assert_ne!(qq, vision);
     for (i, uri) in [reality, vision, compatibility, qq].iter().enumerate() {
@@ -42,12 +43,12 @@ async fn reality_and_vision_through_gateway() {
         if let Some(mut old) = previous.take() {
             old.stop().await;
         }
-        let r = client
-            .get(&target)
-            .send()
-            .await
-            .expect("REALITY/Vision tunnel must reach TLS target");
-        assert_eq!(r.status().as_u16(), 204);
+        let response = client.get(&target).send().await;
+        if s.fingerprint == "qq" && !compatible_peer {
+            assert!(response.is_err(), "modern peer must reject the QQ handshake");
+        } else {
+            assert_eq!(response.expect("tunnel must reach TLS target").status(), 204);
+        }
         previous = Some(core);
     }
     tx.send_replace(Route {

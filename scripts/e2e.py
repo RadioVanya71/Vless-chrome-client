@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Hermetic local REALITY/Vision peer. Requires Python, OpenSSL, Cargo, XRAY_BINARY."""
+import hashlib
 import http.server
 import json
 import os
@@ -8,9 +9,12 @@ import socket
 import ssl
 import subprocess
 import tempfile
+import sys
 import threading
 import time
+import urllib.request
 import uuid
+import zipfile
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -32,7 +36,7 @@ def free_port():
         s.bind(('127.0.0.1', 0))
         return s.getsockname()[1]
 
-def main():
+def main(qq_peer=None):
     root = Path(__file__).resolve().parents[1]
     xray = str(Path(os.environ['XRAY_BINARY']).resolve())
     with tempfile.TemporaryDirectory(prefix='vless-e2e-') as temp:
@@ -69,7 +73,10 @@ def main():
                  {'certificateFile': str(cert), 'keyFile': str(key)}]}}}],
             'outbounds': [{'protocol': 'freedom', 'settings': {'domainStrategy': 'UseIP', 'finalRules': [
                 {'action': 'allow', 'network': 'tcp', 'ip': ['127.0.0.1/32'], 'port': f'{tls_port},{web.server_port}'}]}}]}
-        peer = subprocess.Popen([xray, 'run', '-config', 'stdin:', '-format', 'json'], stdin=subprocess.PIPE,
+        if qq_peer is not None:
+            config['inbounds'] = config['inbounds'][:1]
+            config['outbounds'] = [{'protocol': 'freedom', 'settings': {'redirect': f'127.0.0.1:{tls_port}'}}]
+        peer = subprocess.Popen([qq_peer or xray, 'run', '-config', 'stdin:', '-format', 'json'], stdin=subprocess.PIPE,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             peer.stdin.write(json.dumps(config).encode()); peer.stdin.close()
@@ -87,10 +94,15 @@ def main():
             base = f'@127.0.0.1:{proxy_port}?type=tcp&security=reality&sni=localhost&fp=chrome&pbk={public}&sid=abcd'
             env = dict(os.environ, XRAY_BINARY=xray, VLESS_TEST_CA=str(cert),
                        VLESS_TEST_TARGET=f'https://127.0.0.1:{tls_port}/generate_204',
+                       VLESS_QQ_PEER='compatible' if qq_peer else 'modern',
                        VLESS_BROWSER_TARGET=f'http://browser.vless.test:{web.server_port}/browser-check',
                        VLESS_TEST_URI='vless://'+first+base,
                        VLESS_TEST_VISION_URI='vless://'+vision+base+'&flow=xtls-rprx-vision',
                        VLESS_TEST_UNTRUSTED_URI=f'vless://{first}@127.0.0.1:{untrusted_port}?type=tcp&security=tls&sni=localhost')
+            if qq_peer is not None:
+                subprocess.run(['cargo', 'test', '--locked', '--test', 'e2e', 'reality_and_vision_through_gateway',
+                                '--', '--ignored', '--exact'], cwd=root, env=env, check=True)
+                return
             subprocess.run(['cargo', 'test', '--locked', '--lib', 'health::tests::production_probe_through_private_socks',
                             '--', '--ignored', '--exact'], cwd=root, env=env, check=True)
             subprocess.run(['cargo', 'test', '--locked', '--test', 'e2e', '--', '--ignored', '--test-threads=1'], cwd=root, env=env, check=True)
@@ -103,5 +115,22 @@ def main():
             server.shutdown(); server.server_close()
             web.shutdown(); web.server_close()
 
+def fetch_qq_peer(folder):
+    windows = os.name == 'nt'
+    archive = 'Xray-windows-64.zip' if windows else 'Xray-linux-64.zip'
+    digest = ('50e0e08032f3ff4d14c46c9adb3edc7a969fbbbc54a9188cce71378e23ed3eaa' if windows else
+              '29ce535b56e207a406ffa1c2d4842dcc410be003eff8ec508bb732abc9f8e385')
+    location = Path(folder) / archive
+    urllib.request.urlretrieve('https://github.com/XTLS/Xray-core/releases/download/v26.2.6/' + archive, location)
+    if hashlib.sha256(location.read_bytes()).hexdigest() != digest:
+        raise RuntimeError('Test peer archive checksum mismatch')
+    with zipfile.ZipFile(location) as source:
+        binary = Path(source.extract('xray.exe' if windows else 'xray', folder))
+    binary.chmod(0o700)
+    return str(binary)
+
 if __name__ == '__main__':
     main()
+    if '--test-qq-peer' in sys.argv:
+        with tempfile.TemporaryDirectory(prefix='qq-peer-') as temp:
+            main(fetch_qq_peer(temp))
