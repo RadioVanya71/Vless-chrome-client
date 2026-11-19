@@ -45,9 +45,15 @@ async fn reality_and_vision_through_gateway() {
         }
         let response = client.get(&target).send().await;
         if s.fingerprint == "qq" && !compatible_peer {
-            assert!(response.is_err(), "modern peer must reject the QQ handshake");
+            assert!(
+                response.is_err(),
+                "modern peer must reject the QQ handshake"
+            );
         } else {
-            assert_eq!(response.expect("tunnel must reach TLS target").status(), 204);
+            assert_eq!(
+                response.expect("tunnel must reach TLS target").status(),
+                204
+            );
         }
         previous = Some(core);
     }
