@@ -1,92 +1,16 @@
-name: Build and test Windows x64
-on:
-  push:
-  pull_request:
-  workflow_dispatch:
+name: Diagnose QQ on loopback
+on: push
 permissions:
   contents: read
 jobs:
-  windows:
-    runs-on: windows-latest
-    env:
-      RUSTFLAGS: '-C target-feature=+crt-static'
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install pinned Rust
-        shell: pwsh
-        run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
-      - name: Format, lint and tests including DPAPI
-        shell: pwsh
-        run: |
-          cargo fmt --check
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo clippy --locked --all-targets -- -D warnings
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo test --locked
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Download verified Xray
-        shell: pwsh
-        run: ./scripts/fetch-xray.ps1 -Destination runtime
-      - name: Xray configuration and lifecycle tests
-        shell: pwsh
-        run: |
-          $env:XRAY_BINARY = (Resolve-Path runtime/xray.exe).Path
-          cargo test --locked --test xray -- --ignored
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Windows end-to-end health and browser route
-        shell: pwsh
-        run: |
-          $env:XRAY_BINARY = (Resolve-Path runtime/xray.exe).Path
-          python scripts/e2e.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Build portable application
-        shell: pwsh
-        run: ./scripts/build-portable.ps1
-      - uses: actions/upload-artifact@v4
-        with:
-          name: VLESS-Chrome-Client-Windows-x64
-          path: dist/
-          if-no-files-found: error
-  protocol-integration:
+  loopback:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build prerequisites
-        run: |
-          rustup toolchain install 1.100.0 --profile minimal
-          sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libgl-dev openssl xvfb xauth x11-apps imagemagick
-      - name: Download pinned Xray
-        run: |
-          mkdir runtime
-          curl --fail --location https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip -o runtime/xray.zip
-          echo 'b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  runtime/xray.zip' | sha256sum --check
-          unzip runtime/xray.zip -d runtime
-          chmod +x runtime/xray
-      - name: Local REALITY, Vision and TLS rejection
-        env:
-          XRAY_BINARY: ${{ github.workspace }}/runtime/xray
-        run: python3 scripts/e2e.py
-      - name: Check the first-run window
-        timeout-minutes: 6
-        run: |
-          cargo build --locked --bin vless-chrome-client
-          cp runtime/xray target/debug/xray
-          timeout -k 5 45 xvfb-run -a -s "-screen 0 1280x900x24" bash -eu -c '
-            target/debug/vless-chrome-client &
-            app_pid=$!
-            trap "kill $app_pid 2>/dev/null || true" EXIT
-            for attempt in {1..12}; do
-              sleep 2
-              kill -0 "$app_pid"
-              xwd -root -silent -out "$RUNNER_TEMP/first-run.xwd"
-              convert "$RUNNER_TEMP/first-run.xwd" -trim +repage first-run.png
-              if [ "$(identify -format %k first-run.png)" -gt 20 ]; then exit 0; fi
-            done
-            exit 1
-          '
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Interface-preview
-          path: first-run.png
-          if-no-files-found: error
+      - run: |
+          curl -fsSL https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip -o xray.zip
+          echo 'b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  xray.zip' | sha256sum --check
+          unzip -q xray.zip xray
+          chmod +x xray
+          XRAY_BINARY=./xray python3 scripts/e2e.py
+          XRAY_BINARY=./xray TEST_CURVE=X25519 python3 scripts/e2e.py

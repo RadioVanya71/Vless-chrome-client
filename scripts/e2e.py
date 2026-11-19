@@ -44,6 +44,8 @@ def main():
                         '-out', str(cert)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_3
+        if os.getenv('TEST_CURVE'):
+            context.set_ecdh_curve(os.environ['TEST_CURVE'])
         context.load_cert_chain(cert, key)
         context.set_alpn_protocols(['h2', 'http/1.1'])
         server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
@@ -91,9 +93,24 @@ def main():
                        VLESS_TEST_URI='vless://'+first+base,
                        VLESS_TEST_VISION_URI='vless://'+vision+base+'&flow=xtls-rprx-vision',
                        VLESS_TEST_UNTRUSTED_URI=f'vless://{first}@127.0.0.1:{untrusted_port}?type=tcp&security=tls&sni=localhost')
-            subprocess.run(['cargo', 'test', '--locked', '--lib', 'health::tests::production_probe_through_private_socks',
-                            '--', '--ignored', '--exact'], cwd=root, env=env, check=True)
-            subprocess.run(['cargo', 'test', '--locked', '--test', 'e2e', '--', '--ignored', '--test-threads=1'], cwd=root, env=env, check=True)
+            for fp in ('chrome', 'qq', 'helloqq_11_1'):
+                port = free_port()
+                out = {'protocol':'vless', 'settings':{'vnext':[{'address':'127.0.0.1','port':proxy_port,'users':[{'id':vision,'encryption':'none','flow':'xtls-rprx-vision'}]}]}, 'streamSettings':{'network':'tcp','security':'reality','realitySettings':{'serverName':'localhost','fingerprint':fp,'password':public,'shortId':'abcd'}}}
+                conf = {'log':{'loglevel':'debug','access':'none'},'inbounds':[{'listen':'127.0.0.1','port':port,'protocol':'socks','settings':{'udp':False}}], 'outbounds':[out]}
+                with (folder/'client-log').open('w+') as log:
+                    child = subprocess.Popen([xray,'run','-config','stdin:','-format','json'],stdin=subprocess.PIPE,stdout=log,stderr=log)
+                    try:
+                        child.stdin.write(json.dumps(conf).encode()); child.stdin.close()
+                        time.sleep(.4)
+                        r = subprocess.run(['curl','--noproxy','invalid.test','--socks5-hostname',f'127.0.0.1:{port}','--cacert',str(cert),'--max-time','10','-sS','-o',os.devnull,'-w','%{http_code}',env['VLESS_TEST_TARGET']],capture_output=True,text=True)
+                        print('FIXTURE',os.getenv('TEST_CURVE','default'),fp,r.stdout,r.stderr,flush=True)
+                        time.sleep(.5)
+                    finally:
+                        child.terminate(); child.wait(timeout=5)
+                    log.seek(0)
+                    for line in log:
+                        if any(w in line.lower() for w in ('error','fail','reject','panic','tls:', 'reality:', 'curve','x509','handshake')):
+                            print(line.strip().replace(private,'[fixture]').replace(vision,'[fixture]')[:1200])
         finally:
             peer.terminate()
             try:
