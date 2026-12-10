@@ -17,7 +17,10 @@ def archive(path, directory, prefix):
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as output:
         for item in sorted(directory.rglob("*")):
             if item.is_file():
-                output.write(item, Path(prefix) / item.relative_to(directory))
+                member = Path(prefix) / item.relative_to(directory)
+                compression = zipfile.ZIP_STORED if item.suffix == ".gz" else zipfile.ZIP_DEFLATED
+                output.write(item, member, compress_type=compression)
+    with zipfile.ZipFile(path) as output:
         invalid = output.testzip()
         if invalid is not None:
             raise ValueError(f"Corrupt archive member: {invalid}")
