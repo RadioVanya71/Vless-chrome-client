@@ -64,12 +64,15 @@ def trust_test_ca(ca):
     if os.name != 'nt':
         yield {'SSL_CERT_FILE': str(ca)}
         return
+    if os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
+        raise RuntimeError('The Windows test CA is only installed on a GitHub-hosted runner')
     thumbprint = hashlib.sha1(ssl.PEM_cert_to_DER_cert(ca.read_text(encoding='ascii'))).hexdigest()
-    subprocess.run(['certutil', '-user', '-f', '-addstore', 'Root', str(ca)], check=True)
+    # The current-user root store can open an interactive confirmation dialog.
+    subprocess.run(['certutil', '-f', '-addstore', 'Root', str(ca)], check=True, timeout=30)
     try:
         yield {}
     finally:
-        subprocess.run(['certutil', '-user', '-delstore', 'Root', thumbprint], check=True)
+        subprocess.run(['certutil', '-delstore', 'Root', thumbprint], check=True, timeout=30)
 
 
 def main(qq_peer=None, trust_windows_ca=False):

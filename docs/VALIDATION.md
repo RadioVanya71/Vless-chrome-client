@@ -2,7 +2,7 @@
 
 ## Windows x64 в 0.2.2
 
-Workflow **Build and test Windows x64** проверяет сборку MSVC, DPAPI, локальные HTTPS-запросы через оба ядра и запуск Chrome через клиент. Тест смены UUID для TLS Vision использует временный сертификат в хранилище текущего пользователя Windows и удаляет его после проверки. Тесты прокси проверяют счётчики во время открытого SOCKS5-соединения, через HTTP CONNECT и на маршруте DIRECT. Проверка CRC читает готовый ZIP перед его публикацией. [Запуски GitHub Actions](https://github.com/RadioVanya71/Vless-chrome-client/actions/workflows/windows.yml)
+Workflow **Build and test Windows x64** проверяет сборку MSVC, DPAPI, локальные HTTPS-запросы через оба ядра и запуск Chrome через клиент. Тест смены UUID для TLS Vision временно добавляет сертификат только на одноразовой машине GitHub Actions и удаляет его после проверки. Тесты прокси проверяют счётчики во время открытого SOCKS5-соединения, через HTTP CONNECT и на маршруте DIRECT. Проверка CRC читает готовый ZIP перед его публикацией. [Запуски GitHub Actions](https://github.com/RadioVanya71/Vless-chrome-client/actions/workflows/windows.yml)
 
 ## Обновление подписок в 0.2.1
 

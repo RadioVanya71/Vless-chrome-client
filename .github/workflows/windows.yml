@@ -38,6 +38,7 @@ jobs:
           cargo test --locked --test xray -- --ignored
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Windows end-to-end health and browser route
+        timeout-minutes: 6
         shell: pwsh
         run: |
           $env:XRAY_BINARY = (Resolve-Path runtime/xray.exe).Path
