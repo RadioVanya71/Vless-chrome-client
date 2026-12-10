@@ -1,15 +1,11 @@
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
-cargo build --locked --release --target x86_64-pc-windows-msvc
+$Target = 'x86_64-pc-windows-msvc'
+cargo build --locked --release --target $Target --bins
 if ($LASTEXITCODE -ne 0) { throw 'Rust build failed' }
-$packageName = 'VLESS-Chrome-Client-Windows-x64'
-$packageDir = Join-Path 'dist' $packageName
-New-Item -ItemType Directory -Force $packageDir | Out-Null
-Copy-Item target/x86_64-pc-windows-msvc/release/vless-chrome-client.exe $packageDir
-& "$PSScriptRoot/fetch-xray.ps1" -Destination $packageDir
-Copy-Item README.md, LICENSE, THIRD_PARTY.md $packageDir
-Copy-Item docs/WINDOWS-CHECKLIST.md $packageDir
-Copy-Item -Recurse -Force licenses $packageDir
-Get-ChildItem $packageDir -File | Where-Object Name -ne 'SHA256SUMS.txt' | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_.Path))" } | Set-Content (Join-Path $packageDir 'SHA256SUMS.txt')
-Compress-Archive -Path $packageDir -DestinationPath "$packageName.zip" -Force
+$Metadata = cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Could not locate build output' }
+$Binaries = Join-Path $Metadata.target_directory "$Target/release"
+python "$PSScriptRoot/package-windows.py" --bin-dir $Binaries
+if ($LASTEXITCODE -ne 0) { throw 'Portable package failed' }

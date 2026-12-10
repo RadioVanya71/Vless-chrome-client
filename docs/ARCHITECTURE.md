@@ -1,58 +1,56 @@
-# Архитектура и исследование — 17 ноября 2026
+# Архитектура и совместимость
 
-Выбор: Rust/Tokio/egui + Xray-core 26.11.9 отдельным процессом. Это явный компромисс относительно полностью Rust-ядра. Собственная криптография не писалась: TLS/REALITY делегированы Xray, HTTPS — rustls, хранение — Windows DPAPI.
+## Аудит
 
-## Сравнение кандидатов
+Исходный клиент изучен на коммите `c897c9f`, NekoRay 4.0.1 на `adef6cd`. Исходная версия уже обрабатывала TLS-ссылки с ключом REALITY, SNI из WS Host для IP-адреса, первый short ID из списка и отпечаток `qq`. Эти преобразования сохранены. [Исходный клиент](https://github.com/RadioVanya71/Vless-chrome-client/tree/c897c9f) · [NekoRay](https://github.com/MatsuriDayo/nekoray/tree/adef6cd)
 
-| Проект | Подтверждение в источнике | Вывод |
-|---|---|---|
-| [cfal/shoes](https://github.com/cfal/shoes), [API](https://docs.rs/shoes/latest/shoes/) | Заявлены VLESS/REALITY/Vision; документация платформ перечисляет Linux/Android/iOS | Не доказательство невозможности Windows, но достаточной подтверждённой Windows-поддержки для этого выбора не найдено |
-| [ERGFT/vpn-core](https://github.com/ERGFT/vpn-core/) | Автор обозначает исследовательский статус и отсутствие независимого аудита | Не выбран как основное ядро Windows-версии |
-| [aimalygin/xray-rust](https://github.com/aimalygin/xray-rust) | Заявлены совместимость VLESS/REALITY/Vision, mobile SDK и тесты; нет независимого аудита | Перспективен для отдельного исследования; Windows-паритет не предполагается |
-| [Xray-core 26.11.9](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9) | Официальное ядро, Windows/Linux binaries и документация протоколов | Выбран Go sidecar; не Rust-библиотека |
+| Область | Наблюдавшееся различие и изменение |
+| --- | --- |
+| Подписка и UUID | Исходный клиент принимал URI, Base64 и JSON со строками. NekoRay преобразует профиль в outbound sing-box. Добавлено безопасное извлечение типизированных исходящих VLESS-профилей из JSON sing-box и локальное сравнение имён полей. UUID сохраняется вместе с параметрами провайдера. |
+| Транспорт | NekoRay преобразует `h2` в HTTP V2Ray, распознаёт HTTPUpgrade и TCP с HTTP-заголовком, передаёт Host, Path и serviceName. Старый клиент ограничивался TCP, WS и gRPC. Новая версия сохраняет параметры поддерживаемых транспортов и выбирает совместимое ядро. |
+| TLS, REALITY, Vision | NekoRay хранит SNI, public key, short ID и uTLS отдельно. sing-box использует `public_key`, Xray использует `password`. Для TLS сохраняется проверка сертификата. Vision сохраняется для RAW/TCP. Неоднозначные SNI и небезопасные настройки отклоняются. |
+| WS early data | NekoRay разворачивает `path?ed=N` в размер и заголовок `Sec-WebSocket-Protocol`. sing-box получает эти поля отдельно, Xray получает параметр `ed` в пути. Другие параметры запроса сохраняются. |
+| Packet encoding и ALPN | NekoRay записывает `packet_encoding` и ALPN в outbound. sing-box получает `none`, `xudp` или `packetaddr` из профиля. Для Xray `packetaddr` и ALPN в REALITY отмечаются как требования к sing-box. Публичный шлюз обслуживает TCP, через него UDP encoding на передачу браузерных TCP-потоков не влияет. |
+| Диагностика | NekoRay различает TCP ping и URL test. В исходнике ручной маршрут публиковался после запуска процесса. Теперь результат HTTPS-пробы определяет статус проверки, а в режиме «Авто» влияет на выбор ядра. |
+| DNS | NekoRay поддерживает многослойную DNS-маршрутизацию. Здесь DNS узла VLESS и DIRECT использует системный резолвер. Имя проксируемого сайта передаётся по SOCKS5 и VLESS без DNS-запроса шлюза. |
 
-Заявления авторов Rust-ядер не являются нашим аудитом. Утверждение «на Rust это невозможно» не делается.
+Синтетический тест подтвердил различное поведение одинакового профиля REALITY Vision с `fp=qq` на двух поколениях Xray-сервера. Причину конкретного сбоя Velvet можно установить на одном и том же рабочем профиле с помощью локального сравнения и HTTPS-проверки. [Парсер NekoRay](https://github.com/MatsuriDayo/nekoray/blob/adef6cd/fmt/Link2Bean.cpp) · [Генерация outbound](https://github.com/MatsuriDayo/nekoray/blob/adef6cd/fmt/Bean2CoreObj_box.cpp) · [Маршрутизация](https://github.com/MatsuriDayo/nekoray/blob/adef6cd/db/ConfigBuilder.cpp) · [URL test](https://github.com/MatsuriDayo/nekoray/blob/adef6cd/go/cmd/nekobox_core/grpc_box.go)
 
-Официальные источники конфигурации:
+v2rayN служил примером поддержки обоих ядер через отдельные процессы. Публичный репозиторий Happ Desktop описывает клиент на Xray и выборочную маршрутизацию. Конфигурации генерируются на Rust по схемам официальных ядер. Исходный код NekoRay и Happ в приложение не включён. [v2rayN](https://github.com/2dust/v2rayN) · [Happ Desktop](https://github.com/Happ-proxy/happ-desktop)
 
-- [VLESS](https://xtls.github.io/en/config/outbounds/vless.html)
-- [REALITY](https://xtls.github.io/en/config/transports/reality.html) — `password` соответствует прежнему `publicKey`, из ссылки переносится `pbk`.
-- [WebSocket](https://xtls.github.io/en/config/transports/websocket.html)
-- [gRPC](https://xtls.github.io/en/config/transports/grpc.html)
-- [Chrome SOCKS/DNS](https://chromium.googlesource.com/website/+/refs/heads/main/site/developers/design-documents/network-stack/socks-proxy/index.md)
-- [Chrome proxy model](https://chromium.googlesource.com/chromium/src/+/HEAD/net/docs/proxy.md)
-- [Chrome command-line preferences](https://github.com/chromium/chromium/blob/main/chrome/browser/prefs/chrome_command_line_pref_store.cc) — WebRTC применяется через `webrtc-ip-handling-policy`.
-- [DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
+## Таблица профилей
 
-Конфигурационные поля Xray `network`/`vnext` проверяются на закреплённой версии через `xray run -test` и запуск SOCKS listener. API Rust dependencies проверяются компиляцией, не выдуманы.
+| Параметр | sing-box 1.14.8 | Xray-core 26.11.9 |
+| --- | --- | --- |
+| VLESS TLS и RAW/TCP, REALITY, Vision | Да | Да |
+| WebSocket + TLS, Host/Path, early data | Да | Да, стандартный заголовок early data |
+| gRPC + TLS или REALITY | Да, service name | Да, также authority и multi |
+| HTTP V2Ray / h2, QUIC V2Ray | Да | Выберите sing-box |
+| HTTPUpgrade + TLS | Да | Да, также early data |
+| TCP с HTTP-заголовком | HTTP GET V2Ray | RAW/TCP с HTTP-заголовком |
+| XHTTP / SplitHTTP | Выберите Xray | Минимальная схема Host, Path, Mode |
+| Дополнительное VLESS encryption, ML-DSA verify, нестандартный spiderX | Выберите Xray | Поддерживаемые параметры Xray |
 
-## Модули
+Подписки поддерживают одиночную ссылку, текстовый список, четыре варианта Base64, HTTPS, JSON-массив ссылок, объект `links` и поддерживаемые исходящие VLESS-профили JSON sing-box. Импортируется сама запись сервера. Маршруты, управляющие API, файлы и дополнительные outbound из импортируемого JSON не запускаются. Идентификатор записи, имя пользователя в интерфейсе, страна, автоматический выбор и закрепление сохраняются при совпадении параметров. Изменённые реквизиты подключения требуют повторного разрешения для автоматического режима. [sing-box VLESS](https://sing-box.sagernet.org/configuration/outbound/vless/) · [Транспорты](https://sing-box.sagernet.org/configuration/shared/v2ray-transport/) · [TLS sing-box](https://sing-box.sagernet.org/configuration/shared/tls/) · [Xray VLESS](https://xtls.github.io/en/config/outbounds/vless.html) · [REALITY](https://xtls.github.io/en/config/transports/reality.html)
 
-| Модуль | Ответственность |
-|---|---|
-| subscription | Строгий импорт, ограничения HTTPS, обновление/merge |
-| protocol | Xray JSON, stdin, версия, процесс, Job Object |
-| proxy | Постоянный TCP SOCKS5, удалённый DNS назначения, закрытие старых потоков |
-| health | HTTPS 204 через VLESS, semaphore, постепенные результаты |
-| selection | Чистая функция выбора, opt-in, EWMA, cooldown, hysteresis |
-| failover | Один async-владелец процессов/задач, reconnect и подписки |
-| chrome | Обнаружение Chrome, отдельный профиль и флаги |
-| config | DPAPI CurrentUser, атомарная запись |
-| ui | Русская тёмная egui/eframe GUI |
-| model | Конфигурация, состояние, история качества |
+## Поток данных
 
-Внешний SOCKS на 127.0.0.1:10808 не изменяется. `watch<Route>` публикует новый endpoint и закрывает старые потоки. При отсутствии маршрута — SOCKS error, без прямого подключения или разрешения адреса назначения шлюзом.
+```text
+Приложение / браузер
+  ├─ 10808 SOCKS5 или 10809 HTTP ── VPN
+  └─ 10810 HTTP выбранные сайты / 10811 HTTP исключения
+       ├─ BLOCK: отказ
+       ├─ DIRECT: системный DNS и прямой TCP
+       └─ VPN: постоянный вход → приватный SOCKS с паролем
+                                     → sing-box или Xray → VLESS
+```
 
-Xray клиента всегда имеет ровно один VLESS outbound. Произвольная provider-конфигурация не исполняется. Внутренний SOCKS защищён случайными credentials. Между резервированием ephemeral порта и стартом процесса возможна коллизия; аутентификация не позволяет принять посторонний listener, предусмотрены три попытки.
+Rust-шлюз сохранён. Он держит порты при замене профиля и ядра, применяет правила без перезапуска, закрывает потоки предыдущего поколения маршрута и обрабатывает DIRECT даже при недоступном VLESS. Оба ядра запускаются как дочерние процессы с минимальной конфигурацией из stdin. CorePaths проверяет версии до использования. Приватный SOCKS слушает loopback на свободном порту и требует случайную пару логин/пароль. Локальный шлюз ограничивает число соединений. Проверки работают с семафором, таймаутами и пакетной обработкой результатов. [Настройка sing-box](https://sing-box.sagernet.org/configuration/) · [Mixed inbound](https://sing-box.sagernet.org/configuration/inbound/mixed/) · [Маршрутизация sing-box](https://sing-box.sagernet.org/configuration/route/) · [Настройка Xray](https://xtls.github.io/)
 
-## Этапы в едином snapshot 0.1
+Дочерние ядра Windows входят в Job Object с завершением при закрытии дескриптора. Атомарный файл `config.dpapi` шифруется для текущего пользователя. События сетевых ядер классифицируются по фиксированным признакам. В экспорт отчёта входят статусы, типы транспорта, числовые метрики и категории ошибок. IP проверяется отдельно по кнопке, через прокси по HTTPS. [DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
 
-1. Исследование и выбор ядра — документированы.
-2. Прямая ссылка, SOCKS, запуск Xray/Chrome — реализованы; VLESS REALITY data path проверяется локально.
-3. Подписки, несколько серверов и DPAPI — реализованы; парсер/merge покрыты тестами, DPAPI runtime требует Windows.
-4. HTTPS health checks — реализованы; нет испытаний с коммерческим провайдером.
-5. Переключение — реализовано; чистая политика, SOCKS-инвалидация и data path тестируются; полный Windows failover требует приёмки.
-6. GUI — реализован и компилируется; визуальная Windows-приёмка не проводилась.
-7. Portable Windows artifact и CI — подготовлены; GNU-кросс-сборка выполняется локально, GitHub workflow не запускался.
+## Браузеры и границы маршрутизации
 
-Это один комплект исходников и тестовой сборки, а не семь независимо принятых релизов. Все незавершённые runtime-проверки перечислены в VALIDATION и WINDOWS-CHECKLIST.
+Chrome MV3 меняет настройки текущего обычного профиля через `chrome.proxy`. Выбранный фиксированный прокси указывает на один из трёх HTTP-входов. Разрешённый Native Messaging-хост передаёт только статус и изменения правил через именованный канал Windows для локальных клиентов. Имя канала и токен сеанса хранятся под DPAPI. Сайты не имеют управляющего веб-API. [Chrome Proxy API](https://developer.chrome.com/docs/extensions/reference/api/proxy) · [Chrome Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)
+
+HTTP CONNECT содержит имя узла и порт. Путь HTTPS лежит внутри TLS-соединения, поэтому правила работают по доменам. Chromium также ограничивает URL, доступный PAC при HTTPS. Отдельный профиль позволяет задавать параметры DNS, WebRTC и QUIC при запуске. В расширении WebRTC получает `disable_non_proxied_udp`. Firefox поддерживает собственный API proxy, а здесь открывается в отдельном управляемом профиле. Итоговое поведение зависит от версии браузера, его политик и сетевых функций. [Сетевой стек Chromium](https://chromium.googlesource.com/chromium/src/+/HEAD/net/docs/proxy.md) · [Firefox proxy](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/proxy)

@@ -1,9 +1,9 @@
 # Third-party components
 
-Xray-core 26.11.9 is distributed unmodified as a separate binary, under MPL-2.0.
-Source: https://github.com/XTLS/Xray-core/tree/v26.11.9
-License: https://github.com/XTLS/Xray-core/blob/v26.11.9/LICENSE
-The portable folder contains LICENSE-Xray.txt. Go runtime and embedded upstream dependencies retain their own licenses; consult the upstream source/go.mod. The original Rust application is MIT.
+The portable ZIP ships the original MIT Rust client and two unmodified upstream executables. They are separate processes configured via stdin. The ZIP includes the upstream notices and the pinned source archives in `core-sources/`. Go and other embedded dependencies retain their own licenses.
+
+- Xray-core 26.11.9, MPL-2.0. [Source and license](https://github.com/XTLS/Xray-core/tree/v26.11.9)
+- sing-box 1.14.8, GPL-3.0-or-later. The full GPL text is included in `licenses/GPL-3.0.txt`. [Source and license](https://github.com/SagerNet/sing-box/tree/v1.14.8)
 
 This inventory comes from Cargo.lock/metadata and includes target-specific/build-only dependencies not necessarily linked into Windows. Available crate license/notice files are copied verbatim into licenses/. It is not an independent legal/security audit.
 
@@ -121,6 +121,7 @@ This inventory comes from Cargo.lock/metadata and includes target-specific/build
 | http | 1.5.0 | MIT OR Apache-2.0 | [source](https://crates.io/crates/http/1.5.0) |
 | http-body | 1.1.0 | MIT | [source](https://crates.io/crates/http-body/1.1.0) |
 | http-body-util | 0.1.5 | MIT | [source](https://crates.io/crates/http-body-util/0.1.5) |
+| httpdate | 1.0.3 | MIT OR Apache-2.0 | [source](https://crates.io/crates/httpdate/1.0.3) |
 | httparse | 1.10.1 | MIT OR Apache-2.0 | [source](https://crates.io/crates/httparse/1.10.1) |
 | hyper | 1.12.0 | MIT | [source](https://crates.io/crates/hyper/1.12.0) |
 | hyper-rustls | 0.27.10 | Apache-2.0 OR ISC OR MIT | [source](https://crates.io/crates/hyper-rustls/0.27.10) |

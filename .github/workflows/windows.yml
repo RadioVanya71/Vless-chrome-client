@@ -12,6 +12,9 @@ jobs:
       RUSTFLAGS: '-C target-feature=+crt-static'
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Install pinned Rust
         shell: pwsh
         run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
@@ -24,19 +27,21 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Download verified Xray
+      - name: Download verified cores
         shell: pwsh
-        run: ./scripts/fetch-xray.ps1 -Destination runtime
-      - name: Xray configuration and lifecycle tests
+        run: python scripts/fetch-cores.py --platform windows --destination runtime
+      - name: Core configuration and lifecycle tests
         shell: pwsh
         run: |
           $env:XRAY_BINARY = (Resolve-Path runtime/xray.exe).Path
+          $env:SING_BOX_BINARY = (Resolve-Path runtime/sing-box.exe).Path
           cargo test --locked --test xray -- --ignored
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Windows end-to-end health and browser route
         shell: pwsh
         run: |
           $env:XRAY_BINARY = (Resolve-Path runtime/xray.exe).Path
+          $env:SING_BOX_BINARY = (Resolve-Path runtime/sing-box.exe).Path
           python scripts/e2e.py --test-qq-peer
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build portable application
@@ -45,33 +50,46 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: VLESS-Chrome-Client-Windows-x64
-          path: dist/
+          path: dist/*.zip
           if-no-files-found: error
   protocol-integration:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Build prerequisites
         run: |
           rustup toolchain install 1.100.0 --profile minimal
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libgl-dev openssl xvfb xauth x11-apps imagemagick
-      - name: Download pinned Xray
-        run: |
-          mkdir runtime
-          curl --fail --location https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip -o runtime/xray.zip
-          echo 'b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  runtime/xray.zip' | sha256sum --check
-          unzip runtime/xray.zip -d runtime
-          chmod +x runtime/xray
-      - name: Local REALITY, Vision and TLS rejection
+      - name: Download verified cores
+        run: python scripts/fetch-cores.py --platform linux --destination runtime
+      - name: SOCKS5, HTTP, REALITY, Vision and TLS rejection
         env:
           XRAY_BINARY: ${{ github.workspace }}/runtime/xray
-        run: python3 scripts/e2e.py --test-qq-peer
+          SING_BOX_BINARY: ${{ github.workspace }}/runtime/sing-box
+        run: |
+          cargo test --locked
+          cargo test --locked --test xray -- --ignored
+          python scripts/e2e.py --test-qq-peer
+      - name: Chromium Manifest V3 and Native Messaging
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/browser
+        run: |
+          npx --yes playwright@1.58.2 install --with-deps chromium --no-shell
+          export CHROMIUM_BINARY="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -path '*/chrome-linux64/chrome' -print -quit)"
+          test -x "$CHROMIUM_BINARY"
+          node scripts/test-extension.mjs
       - name: Check the first-run window
         timeout-minutes: 6
         run: |
           cargo build --locked --bin vless-chrome-client
-          cp runtime/xray target/debug/xray
+          cp runtime/xray runtime/sing-box target/debug/
           timeout -k 5 45 xvfb-run -a -s "-screen 0 1280x900x24" bash -eu -c '
             target/debug/vless-chrome-client &
             app_pid=$!
