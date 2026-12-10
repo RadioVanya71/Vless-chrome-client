@@ -1,0 +1,37 @@
+:root {
+  color-scheme: light dark;
+  font: 14px/1.45 system-ui, sans-serif;
+}
+body {
+  width: 320px;
+  margin: 0;
+  padding: 16px;
+  box-sizing: border-box;
+  color: CanvasText;
+  background: Canvas;
+}
+header, .buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+}
+h1 { margin: 0; font-size: 20px; }
+p { margin: 6px 0; overflow-wrap: anywhere; }
+label, summary { display: block; margin: 12px 0 4px; font-weight: 600; }
+summary { display: list-item; cursor: pointer; }
+button, select, textarea {
+  color: inherit;
+  background: Field;
+  border: 1px solid GrayText;
+  border-radius: 6px;
+  padding: 5px 8px;
+  font: inherit;
+}
+select, textarea { width: 100%; box-sizing: border-box; }
+button { cursor: pointer; }
+button:disabled, select:disabled { opacity: .6; cursor: default; }
+.buttons { margin-top: 6px; justify-content: flex-start; }
+#status, #server { margin: 4px 0; }
+#message:not(:empty) { padding: 6px 0; color: LinkText; }
+#domain { overflow-wrap: anywhere; }

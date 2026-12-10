@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VLESS Chrome Client</title>
+  <link rel="stylesheet" href="popup.css">
+  <script defer src="popup.js"></script>
+</head>
+<body>
+  <header>
+    <h1>VLESS</h1>
+    <button id="refresh" type="button">Обновить</button>
+  </header>
+  <p id="status" role="status">Связь с клиентом…</p>
+  <p id="server" hidden></p>
+  <label for="mode">Прокси для этого профиля</label>
+  <select id="mode">
+    <option value="off">Выключен</option>
+    <option value="http">Все сайты</option>
+    <option value="selected">Только выбранные сайты</option>
+    <option value="except">Все сайты, кроме исключений</option>
+  </select>
+  <p id="message" aria-live="polite"></p>
+  <section id="current" hidden>
+    <strong id="domain"></strong>
+    <div class="buttons">
+      <button id="add" type="button">Добавить в VPN</button>
+      <button id="remove" type="button">Убрать правило</button>
+    </div>
+  </section>
+  <details>
+    <summary>Правила сайтов</summary>
+    <label for="rules">Список JSON в порядке приоритета</label>
+    <textarea id="rules" rows="8" spellcheck="false"></textarea>
+    <button id="save" type="button">Применить правила</button>
+  </details>
+</body>
+</html>
