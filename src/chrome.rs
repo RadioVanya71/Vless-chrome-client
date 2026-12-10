@@ -1,9 +1,63 @@
-use crate::{model::Settings, proxy::PORT};
+use crate::{
+    model::Settings,
+    proxy::{Ports, PORT},
+};
 use anyhow::{bail, ensure, Result};
+use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Browser {
+    #[default]
+    Chrome,
+    Edge,
+    Firefox,
+    Brave,
+    Chromium,
+}
+
+impl Browser {
+    pub const ALL: [Self; 5] = [
+        Self::Chrome,
+        Self::Edge,
+        Self::Firefox,
+        Self::Brave,
+        Self::Chromium,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Chrome => "Google Chrome",
+            Self::Edge => "Microsoft Edge",
+            Self::Firefox => "Mozilla Firefox",
+            Self::Brave => "Brave",
+            Self::Chromium => "Другой Chromium",
+        }
+    }
+
+    fn location(self) -> &'static str {
+        match self {
+            Self::Chrome => "Google/Chrome/Application/chrome.exe",
+            Self::Edge => "Microsoft/Edge/Application/msedge.exe",
+            Self::Firefox => "Mozilla Firefox/firefox.exe",
+            Self::Brave => "BraveSoftware/Brave-Browser/Application/brave.exe",
+            Self::Chromium => "Chromium/Application/chrome.exe",
+        }
+    }
+
+    fn profile(self) -> &'static str {
+        match self {
+            Self::Chrome => "chrome-profile",
+            Self::Edge => "edge-profile",
+            Self::Firefox => "firefox-profile",
+            Self::Brave => "brave-profile",
+            Self::Chromium => "chromium-profile",
+        }
+    }
+}
+
 pub fn discover(s: &Settings) -> Option<PathBuf> {
     if !s.chrome_path.is_empty() {
         let p = PathBuf::from(&s.chrome_path);
@@ -11,7 +65,7 @@ pub fn discover(s: &Settings) -> Option<PathBuf> {
     }
     for key in ["LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"] {
         if let Some(base) = std::env::var_os(key) {
-            let p = PathBuf::from(base).join("Google/Chrome/Application/chrome.exe");
+            let p = PathBuf::from(base).join(s.browser.location());
             if p.is_file() {
                 return Some(p);
             }
@@ -20,12 +74,12 @@ pub fn discover(s: &Settings) -> Option<PathBuf> {
     #[cfg(windows)]
     for hive in ["HKCU", "HKLM"] {
         use std::os::windows::process::CommandExt;
-        if let Ok(o) = Command::new("reg.exe")
+        let exe = Path::new(s.browser.location()).file_name()?.to_str()?;
+        let reg = PathBuf::from(std::env::var_os("SystemRoot")?).join("System32/reg.exe");
+        if let Ok(o) = Command::new(reg)
             .args([
                 "query",
-                &format!(
-                    "{hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe"
-                ),
+                &format!("{hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{exe}"),
                 "/ve",
             ])
             .creation_flags(0x08000000)
@@ -44,9 +98,13 @@ pub fn discover(s: &Settings) -> Option<PathBuf> {
     None
 }
 pub fn args(profile: &Path) -> Vec<String> {
+    chromium_args(profile, PORT)
+}
+
+fn chromium_args(profile: &Path, port: u16) -> Vec<String> {
     vec![
         format!("--user-data-dir={}", profile.display()),
-        format!("--proxy-server=socks5://127.0.0.1:{PORT}"),
+        format!("--proxy-server=socks5://127.0.0.1:{port}"),
         "--proxy-bypass-list=<-loopback>".into(),
         "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1".into(),
         "--webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
@@ -58,20 +116,48 @@ pub fn args(profile: &Path) -> Vec<String> {
         "chrome://version".into(),
     ]
 }
-pub fn launch(s: &Settings, dir: &Path) -> Result<()> {
-    ensure!(cfg!(windows), "Запуск Chrome реализован для Windows");
+fn firefox_prefs(port: u16) -> String {
+    format!(
+        r#"user_pref("network.proxy.type", 1);
+user_pref("network.proxy.socks", "127.0.0.1");
+user_pref("network.proxy.socks_port", {port});
+user_pref("network.proxy.socks_version", 5);
+user_pref("network.proxy.socks_remote_dns", true);
+user_pref("network.proxy.no_proxies_on", "");
+user_pref("network.proxy.allow_hijacking_localhost", true);
+user_pref("network.proxy.failover_direct", false);
+user_pref("network.trr.mode", 5);
+user_pref("network.dns.disablePrefetch", true);
+user_pref("network.prefetch-next", false);
+user_pref("network.http.http3.enable", false);
+user_pref("media.peerconnection.enabled", false);
+"#
+    )
+}
+
+pub fn launch(s: &Settings, dir: &Path, ports: Ports) -> Result<()> {
+    ensure!(cfg!(windows), "Запуск браузера доступен в Windows");
     let Some(path) = discover(s) else {
-        bail!("Chrome не найден; укажите путь");
+        bail!("Браузер не найден, укажите путь к EXE");
     };
-    let profile = dir.join("chrome-profile");
+    let profile = dir.join(s.browser.profile());
     std::fs::create_dir_all(&profile)?;
-    Command::new(path)
-        .args(args(&profile))
+    let mut command = Command::new(path);
+    if s.browser == Browser::Firefox {
+        std::fs::write(profile.join("user.js"), firefox_prefs(ports.socks))?;
+        command
+            .args(["-no-remote", "-profile"])
+            .arg(&profile)
+            .arg("about:blank");
+    } else {
+        command.args(chromium_args(&profile, ports.socks));
+    }
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| anyhow::anyhow!("Chrome не запущен"))?;
+        .map_err(|_| anyhow::anyhow!("Браузер не запущен"))?;
     Ok(())
 }
 #[cfg(test)]

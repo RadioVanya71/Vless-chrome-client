@@ -1,10 +1,14 @@
+pub mod applications;
 pub mod chrome;
 pub mod config;
 pub mod failover;
 pub mod health;
+pub mod http_proxy;
 pub mod model;
+pub mod native;
 pub mod protocol;
 pub mod proxy;
+pub mod routing;
 pub mod selection;
 pub mod subscription;
 pub mod ui;

@@ -31,15 +31,20 @@ pub fn load(dir: &Path) -> Result<Config> {
     let mut c = result.map_err(|_| anyhow::anyhow!("Повреждена конфигурация"))?;
     ensure!(c.version == 1, "Неизвестная версия настроек");
     c.settings.normalize();
+    crate::routing::normalize_rules(&mut c.rules)?;
     crate::subscription::normalize_saved_profiles(&mut c);
     Ok(c)
 }
 pub fn save(dir: &Path, c: &Config) -> Result<()> {
     let mut clear = serde_json::to_vec(c)?;
-    let encrypted = protect(&clear, true);
+    let result = save_protected(&dir.join("config.dpapi"), &clear);
     clear.zeroize();
-    let encrypted = encrypted?;
-    let temp = dir.join("config.dpapi.tmp");
+    result
+}
+
+pub(crate) fn save_protected(path: &Path, data: &[u8]) -> Result<()> {
+    let encrypted = protect(data, true)?;
+    let temp = path.with_extension("dpapi.tmp");
     use std::io::Write;
     let mut f = std::fs::OpenOptions::new()
         .create(true)
@@ -49,7 +54,7 @@ pub fn save(dir: &Path, c: &Config) -> Result<()> {
     f.write_all(&encrypted)?;
     f.sync_all()?;
     drop(f);
-    atomic_replace(&temp, &dir.join("config.dpapi"))
+    atomic_replace(&temp, path)
 }
 #[cfg(windows)]
 fn atomic_replace(from: &Path, to: &Path) -> Result<()> {
@@ -81,7 +86,7 @@ fn protect(_bytes: &[u8], _encrypt: bool) -> Result<Vec<u8>> {
     anyhow::bail!("DPAPI доступен только в Windows; plaintext fallback запрещён")
 }
 #[cfg(windows)]
-fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
+pub(crate) fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
     use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
     ensure!(bytes.len() <= u32::MAX as usize, "Слишком много данных");
     let input = CRYPT_INTEGER_BLOB {

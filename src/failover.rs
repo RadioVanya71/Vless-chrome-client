@@ -1,9 +1,12 @@
 //! One async owner of cores, probes and subscription updates. UI never blocks on network I/O.
 use crate::{
     chrome, config, health,
+    http_proxy::{self, Gateway, Policy},
     model::{self, ImportFeedback, Mode, Server, State, Subscription},
-    protocol::{self, Core},
-    proxy::{self, Route},
+    native,
+    protocol::{Core, CoreKind, CorePaths},
+    proxy::{self, Ports, Route},
+    routing::Rule,
     selection,
     subscription::{self, ImportReport},
 };
@@ -13,8 +16,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    sync::{mpsc, watch, Semaphore},
-    task::JoinHandle,
+    sync::{mpsc, oneshot, watch, Semaphore},
+    task::{JoinHandle, JoinSet},
 };
 use uuid::Uuid;
 pub type Shared = Arc<Mutex<State>>;
@@ -22,24 +25,75 @@ pub enum Command {
     Connect,
     Disconnect,
     CheckAll,
+    CheckIp,
     Import(String),
     UpdateSubscriptions,
     Save,
     Chrome,
+    LaunchApp(Uuid),
+    Native(native::Request, oneshot::Sender<native::Reply>),
     Shutdown,
 }
 type Import = JoinHandle<Vec<(Option<Subscription>, anyhow::Result<ImportReport>)>>;
+type Connection = JoinHandle<anyhow::Result<(Core, health::Measurement)>>;
 fn event(s: &Shared, text: &str) {
     s.lock().unwrap().event(text);
 }
 fn save(s: &Shared, dir: &Path) {
     let c = s.lock().unwrap().config.clone();
+    if let Err(error) = c.settings.ports.validate() {
+        event(s, &error.to_string());
+        return;
+    }
     if config::save(dir, &c).is_err() {
         event(
             s,
             "Не удалось сохранить DPAPI-настройки; изменения пока в памяти",
         );
     }
+}
+async fn listeners(
+    ports: Ports,
+    route: watch::Receiver<Route>,
+    rules: watch::Receiver<Arc<Vec<Rule>>>,
+    stop: watch::Receiver<bool>,
+) -> anyhow::Result<JoinHandle<()>> {
+    ports.validate()?;
+    let socks = proxy::bind_port(ports.socks).await?;
+    let mut listeners = Vec::new();
+    for (port, policy) in [
+        (ports.http, Policy::Vpn),
+        (ports.selected, Policy::Selected),
+        (ports.except, Policy::Except),
+    ] {
+        listeners.push((proxy::bind_port(port).await?, policy));
+    }
+    let gateway = Gateway {
+        route: route.clone(),
+        rules,
+        stop: stop.clone(),
+        ports,
+        permits: Arc::new(Semaphore::new(512)),
+    };
+    Ok(tokio::spawn(async move {
+        let mut tasks = JoinSet::new();
+        tasks.spawn(proxy::serve(socks, route, stop));
+        for (listener, policy) in listeners {
+            tasks.spawn(http_proxy::serve(listener, policy, gateway.clone()));
+        }
+        tasks.join_next().await;
+        tasks.shutdown().await;
+    }))
+}
+fn publish_rules(state: &Shared, tx: &watch::Sender<Arc<Vec<Rule>>>) {
+    let rules = state.lock().unwrap().config.rules.clone();
+    tx.send_if_modified(|active| {
+        if **active == rules {
+            return false;
+        }
+        *active = Arc::new(rules);
+        true
+    });
 }
 fn close_route(tx: &watch::Sender<Route>) {
     let generation = tx.borrow().generation + 1;
@@ -64,32 +118,50 @@ fn update(subs: Vec<Subscription>) -> Import {
     })
 }
 pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, path: PathBuf) {
-    let listener = match proxy::bind().await {
-        Ok(v) => v,
-        Err(_) => {
-            let mut s = state.lock().unwrap();
-            s.status = "Порт 10808 занят. Закройте другой экземпляр".into();
-            s.event("Локальный прокси не запущен");
-            return;
-        }
+    let (ports, rules) = {
+        let s = state.lock().unwrap();
+        (s.config.settings.ports, s.config.rules.clone())
     };
     let (route_tx, route_rx) = watch::channel(Route::default());
+    let (rules_tx, rules_rx) = watch::channel(Arc::new(rules));
     let (stop_tx, stop_rx) = watch::channel(false);
-    let proxy_task = tokio::spawn(proxy::serve(listener, route_rx, stop_rx));
-    state.lock().unwrap().proxy_ready = true;
-    let core_ok = protocol::check_version(&path).await.is_ok();
-    if !core_ok {
+    let proxy_task = match listeners(ports, route_rx, rules_rx, stop_rx).await {
+        Ok(task) => {
+            let mut s = state.lock().unwrap();
+            s.proxy_ready = true;
+            s.active_ports = Some(ports);
+            Some(task)
+        }
+        Err(error) => {
+            let mut s = state.lock().unwrap();
+            s.status = error.to_string();
+            s.event(&error.to_string());
+            None
+        }
+    };
+    let mut paths = CorePaths::alongside_xray(path);
+    paths.verify().await;
+    let mut previous_core = state.lock().unwrap().config.settings.core;
+    {
         let mut s = state.lock().unwrap();
-        s.status = "Нужен Xray 26.11.9 рядом с приложением".into();
-        s.event("Ядро отсутствует или версия не совпадает");
+        s.cores = [
+            paths.available(CoreKind::SingBox),
+            paths.available(CoreKind::Xray),
+        ];
+        if s.proxy_ready && !paths.ready(previous_core) {
+            s.status = "Выбранное ядро недоступно".into();
+            s.event("Ядро отсутствует или версия не совпадает");
+        }
     }
     let mut previous_mode = state.lock().unwrap().config.mode;
     let mut active: Option<(Server, Core)> = None;
-    let mut switching: Option<(Server, JoinHandle<anyhow::Result<Core>>)> = None;
+    let mut switching: Option<(Server, Connection)> = None;
     let mut round: Option<JoinHandle<()>> = None;
     let mut importer: Option<Import> = None;
     let mut manual_import = false;
     let mut active_probe: Option<(Uuid, JoinHandle<health::Measurement>)> = None;
+    let mut ip_probe = None;
+    let mut ip_generation = 0;
     let mut manual_retry = None;
     let mut next_check = Instant::now();
     let mut next_active = Instant::now();
@@ -107,12 +179,14 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
             Some(Command::Connect) => {
                 manual_retry = None;
                 let mut s = state.lock().unwrap();
-                if core_ok {
+                if !s.proxy_ready {
+                    s.event("Проверьте порты прокси и перезапустите клиент");
+                } else if paths.ready(s.config.settings.core) {
                     s.desired = true;
                     s.status = "Проверка подключения…".into();
                     next_check = Instant::now();
                 } else {
-                    s.event("Проверьте наличие и версию Xray; затем перезапустите приложение");
+                    s.event("Проверьте наличие и версию выбранного ядра");
                 }
             }
             Some(Command::Disconnect) => {
@@ -133,38 +207,78 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                 let mut s = state.lock().unwrap();
                 s.desired = false;
                 s.current = None;
+                s.core = None;
                 s.probing = false;
                 s.pending_checks.clear();
                 s.status = "Отключено: проксируемый трафик заблокирован".into();
                 s.event("Отключено пользователем");
             }
             Some(Command::CheckAll) => {
-                if core_ok {
+                if paths.ready(state.lock().unwrap().config.settings.core) {
                     force_all = true;
                     next_check = Instant::now();
                     next_active = Instant::now();
                 } else {
-                    event(&state, "Проверки требуют Xray 26.11.9");
+                    event(&state, "Для проверки нужно доступное ядро");
+                }
+            }
+            Some(Command::CheckIp) if ip_probe.is_none() => {
+                if let Some((_, core)) = active.as_ref() {
+                    let endpoint = core.endpoint.clone();
+                    let settings = state.lock().unwrap().config.settings.clone();
+                    ip_generation = route_tx.borrow().generation;
+                    let limiter = limiter.clone();
+                    ip_probe = Some(tokio::spawn(async move {
+                        let _permit = limiter.acquire_owned().await?;
+                        health::check_ip(&endpoint, &settings).await
+                    }));
+                    state.lock().unwrap().checking_ip = true;
                 }
             }
             Some(Command::Save) => {
                 state.lock().unwrap().config.settings.normalize();
+                publish_rules(&state, &rules_tx);
                 save(&state, &dir);
+            }
+            Some(Command::Native(request, response)) => {
+                let (reply, changed) = native::apply(&mut state.lock().unwrap(), request);
+                if changed {
+                    publish_rules(&state, &rules_tx);
+                    save(&state, &dir);
+                }
+                let _ = response.send(reply);
             }
             Some(Command::Chrome) => {
                 let c = state.lock().unwrap().config.clone();
                 let connected = state.lock().unwrap().current.is_some();
                 if connected {
-                    if chrome::launch(&c.settings, &dir).is_ok() {
+                    if chrome::launch(&c.settings, &dir, ports).is_ok() {
                         chrome_started = true;
                     } else {
-                        event(
-                            &state,
-                            "Chrome не запущен: проверьте путь и политики Windows",
-                        );
+                        event(&state, "Браузер не запущен. Проверьте путь к EXE");
                     }
                 } else {
                     event(&state, "Сначала подключитесь");
+                }
+            }
+            Some(Command::LaunchApp(id)) => {
+                let app = state
+                    .lock()
+                    .unwrap()
+                    .config
+                    .applications
+                    .iter()
+                    .find(|app| app.id == id)
+                    .cloned();
+                if let Some(app) = app {
+                    let ready = state.lock().unwrap().proxy_ready;
+                    if !ready {
+                        event(&state, "Локальный прокси пока недоступен");
+                    } else if let Err(error) = app.launch(ports) {
+                        event(&state, &error.to_string());
+                    } else {
+                        event(&state, "Приложение запущено");
+                    }
                 }
             }
             Some(Command::Import(text)) if importer.is_none() => {
@@ -202,7 +316,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
             }
             _ => {}
         }
-        if proxy_task.is_finished() {
+        if proxy_task.as_ref().is_some_and(JoinHandle::is_finished) {
             let mut s = state.lock().unwrap();
             s.status = "Локальный прокси остановился".into();
             s.desired = false;
@@ -302,6 +416,36 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
             }
         }
         let cfg = state.lock().unwrap().config.clone();
+        let core_ok = paths.ready(cfg.settings.core);
+        if cfg.settings.core != previous_core {
+            previous_core = cfg.settings.core;
+            close_route(&route_tx);
+            abort(&mut round);
+            epoch += 1;
+            if let Some((_, task)) = active_probe.take() {
+                task.abort();
+            }
+            if let Some((_, task)) = switching.take() {
+                task.abort();
+            }
+            if let Some((_, mut core)) = active.take() {
+                core.stop().await;
+            }
+            manual_retry = None;
+            next_check = Instant::now();
+            let mut s = state.lock().unwrap();
+            s.current = None;
+            s.core = None;
+            s.probing = false;
+            s.pending_checks.clear();
+            s.quality.clear();
+            s.status = if core_ok {
+                "Ядро выбрано"
+            } else {
+                "Выбранное ядро недоступно"
+            }
+            .into();
+        }
         let now = model::now();
         let allowed = |server: &Server| {
             cfg.servers.iter().any(|s| {
@@ -320,6 +464,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
             }
             let mut s = state.lock().unwrap();
             s.current = None;
+            s.core = None;
             s.event("Текущий сервер исключён из разрешённого пула");
             next_check = Instant::now();
         }
@@ -350,14 +495,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
             let failed = result.is_err();
             if active.as_ref().is_some_and(|(s, _)| s.id == id) {
                 let mut s = state.lock().unwrap();
-                if cfg.mode == Mode::Manual {
-                    s.status = if failed {
-                        "Ручной профиль включён · ошибка HTTPS"
-                    } else {
-                        "Подключено · HTTPS проверен"
-                    }
-                    .into();
-                }
+                s.status = connection_status(failed).into();
                 s.quality
                     .entry(id)
                     .or_default()
@@ -388,7 +526,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
         if switching.as_ref().is_some_and(|(_, j)| j.is_finished()) {
             let (server, j) = switching.take().unwrap();
             match j.await {
-                Ok(Ok(core)) => {
+                Ok(Ok((core, measurement))) => {
                     manual_retry = None;
                     let generation = route_tx.borrow().generation + 1;
                     route_tx.send_replace(Route {
@@ -398,25 +536,27 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                     {
                         let mut s = state.lock().unwrap();
                         s.current = Some(server.id);
+                        s.core = Some(core.kind);
                         s.last_switch = Some(now);
-                        s.status = if cfg.mode == Mode::Manual {
-                            "Ручной профиль включён · проверяем HTTPS"
-                        } else {
-                            "Подключено"
-                        }
-                        .into();
-                        s.event("Соединение установлено; старые потоки могли оборваться");
+                        let failed = measurement.is_err();
+                        s.status = connection_status(failed).into();
+                        s.quality.entry(server.id).or_default().record_probe(
+                            measurement,
+                            now,
+                            &cfg.settings,
+                        );
+                        s.event(connection_status(failed));
                     }
                     active = Some((server, core));
-                    next_active = Instant::now();
+                    next_active = Instant::now() + Duration::from_secs(cfg.settings.interval_secs);
                     if let Some((_, j)) = active_probe.take() {
                         j.abort();
                     }
                     if cfg.settings.launch_chrome && !chrome_started {
-                        if chrome::launch(&cfg.settings, &dir).is_ok() {
+                        if chrome::launch(&cfg.settings, &dir, ports).is_ok() {
                             chrome_started = true;
                         } else {
-                            event(&state, "Не удалось открыть Chrome автоматически");
+                            event(&state, "Не удалось открыть браузер автоматически");
                         }
                     }
                 }
@@ -484,7 +624,9 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                 if let Some((_, mut c)) = active.take() {
                     c.stop().await;
                 }
-                state.lock().unwrap().current = None;
+                let mut s = state.lock().unwrap();
+                s.current = None;
+                s.core = None;
             }
             let disconnected = state.lock().unwrap().current.is_none();
             if disconnected {
@@ -503,7 +645,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                             .is_some_and(|q| q.cooldown_until > now)
                     };
                     if !cooled {
-                        let path = path.clone();
+                        let paths = paths.clone();
                         let settings = cfg.settings.clone();
                         let manual = cfg.mode == Mode::Manual;
                         let target = server.clone();
@@ -512,29 +654,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                             server,
                             tokio::spawn(async move {
                                 let _permit = limiter.acquire_owned().await?;
-                                let mut core = Core::start(&path, &target).await?;
-                                if !manual
-                                    && health::observed_probe(
-                                        &core.endpoint,
-                                        &settings,
-                                        core.faults.clone(),
-                                    )
-                                    .await
-                                    .is_err()
-                                {
-                                    tokio::time::sleep(Duration::from_millis(300)).await;
-                                    if let Err(reason) = health::observed_probe(
-                                        &core.endpoint,
-                                        &settings,
-                                        core.faults.clone(),
-                                    )
-                                    .await
-                                    {
-                                        core.stop().await;
-                                        return Err(reason);
-                                    }
-                                }
-                                Ok(core)
+                                health::start_probed(&paths, &target, &settings, manual).await
                             }),
                         ));
                         state.lock().unwrap().status =
@@ -564,6 +684,23 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                             .map_err(|e| e.to_string())
                     }),
                 ));
+            }
+        }
+        let current_generation = route_tx.borrow().generation;
+        if current_generation != ip_generation {
+            ip_generation = current_generation;
+            abort(&mut ip_probe);
+            let mut s = state.lock().unwrap();
+            s.public_ip = None;
+            s.checking_ip = false;
+        } else if ip_probe.as_ref().is_some_and(JoinHandle::is_finished) {
+            let result = ip_probe.take().unwrap().await;
+            let mut s = state.lock().unwrap();
+            s.checking_ip = false;
+            match result {
+                Ok(Ok(ip)) => s.public_ip = Some(ip),
+                Ok(Err(reason)) => s.event(&format!("Проверка IP: {reason}")),
+                Err(_) => s.event("Проверка IP прервана"),
             }
         }
         if core_ok
@@ -597,7 +734,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
             if !servers.is_empty() {
                 state.lock().unwrap().pending_checks = servers.iter().map(|s| s.id).collect();
                 round = Some(tokio::spawn(health::round(
-                    path.clone(),
+                    paths.clone(),
                     servers,
                     cfg.settings.clone(),
                     limiter.clone(),
@@ -611,6 +748,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
     close_route(&route_tx);
     abort(&mut round);
     abort(&mut importer);
+    abort(&mut ip_probe);
     if let Some((_, j)) = active_probe.take() {
         j.abort();
     }
@@ -621,6 +759,18 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
         c.stop().await;
     }
     let _ = stop_tx.send(true);
-    let _ = proxy_task.await;
-    state.lock().unwrap().proxy_ready = false;
+    if let Some(task) = proxy_task {
+        let _ = task.await;
+    }
+    let mut s = state.lock().unwrap();
+    s.proxy_ready = false;
+    s.active_ports = None;
+}
+
+fn connection_status(failed: bool) -> &'static str {
+    if failed {
+        "Профиль включён · проверка HTTPS не пройдена"
+    } else {
+        "Подключено · HTTPS проверен"
+    }
 }

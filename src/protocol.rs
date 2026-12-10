@@ -1,9 +1,10 @@
-//! Xray secrets are passed via stdin, never files or process arguments.
+//! Both cores receive generated configuration over stdin.
 use crate::{
     model::Server,
     proxy::{self, Endpoint},
 };
 use anyhow::{bail, ensure, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
@@ -16,8 +17,193 @@ use tokio::{
     sync::watch,
 };
 use uuid::Uuid;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 pub const XRAY_VERSION: &str = "26.11.9";
+pub const SING_BOX_VERSION: &str = "1.14.8";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum CoreChoice {
+    #[default]
+    Auto,
+    SingBox,
+    Xray,
+}
+
+impl CoreChoice {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Авто (sing-box → Xray)",
+            Self::SingBox => "sing-box",
+            Self::Xray => "Xray-core",
+        }
+    }
+
+    fn candidates(self) -> &'static [CoreKind] {
+        match self {
+            Self::Auto => &[CoreKind::SingBox, CoreKind::Xray],
+            Self::SingBox => &[CoreKind::SingBox],
+            Self::Xray => &[CoreKind::Xray],
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CoreKind {
+    SingBox,
+    Xray,
+}
+
+impl CoreKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SingBox => "sing-box",
+            Self::Xray => "Xray",
+        }
+    }
+
+    fn version(self) -> &'static str {
+        match self {
+            Self::SingBox => SING_BOX_VERSION,
+            Self::Xray => XRAY_VERSION,
+        }
+    }
+
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            Self::SingBox => &["run", "-c", "stdin", "--disable-color"],
+            Self::Xray => &["run", "-config", "stdin:", "-format", "json"],
+        }
+    }
+
+    pub fn supports(self, s: &Server) -> Result<()> {
+        match self {
+            Self::SingBox => {
+                ensure!(s.transport != "xhttp", "Транспорт XHTTP требует Xray");
+                ensure!(s.encryption == "none", "VLESS encryption требует Xray");
+                ensure!(
+                    s.authority.is_empty() && !s.multi_mode,
+                    "gRPC authority/multi требует Xray"
+                );
+                ensure!(s.mldsa65_verify.is_empty(), "Проверка ML-DSA требует Xray");
+                ensure!(
+                    matches!(s.spider_x.as_str(), "" | "/"),
+                    "Параметр spiderX требует Xray"
+                );
+                ensure!(
+                    s.transport != "httpupgrade" || s.early_data == 0,
+                    "HTTPUpgrade с early data требует Xray"
+                );
+                ensure!(
+                    matches!(
+                        s.fingerprint.as_str(),
+                        "none"
+                            | "chrome"
+                            | "firefox"
+                            | "safari"
+                            | "ios"
+                            | "edge"
+                            | "qq"
+                            | "random"
+                            | "randomized"
+                            | "360"
+                            | "android"
+                    ),
+                    "Отпечаток TLS не поддерживается sing-box"
+                );
+            }
+            Self::Xray => {
+                ensure!(
+                    !matches!(s.transport.as_str(), "http" | "quic"),
+                    "Этот транспорт требует sing-box"
+                );
+                ensure!(
+                    s.packet_encoding.as_deref() != Some("packetaddr"),
+                    "packetaddr требует sing-box"
+                );
+                ensure!(
+                    s.security != "reality" || s.alpn.is_empty(),
+                    "ALPN в REALITY требует sing-box"
+                );
+                ensure!(
+                    s.early_data == 0
+                        || s.early_data_header
+                            .eq_ignore_ascii_case("Sec-WebSocket-Protocol"),
+                    "Настраиваемый заголовок early data требует sing-box"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct CorePaths {
+    pub sing_box: PathBuf,
+    pub xray: PathBuf,
+    available: [bool; 2],
+}
+
+impl CorePaths {
+    pub fn alongside_xray(xray: PathBuf) -> Self {
+        let sing_box = xray.with_file_name(if cfg!(windows) {
+            "sing-box.exe"
+        } else {
+            "sing-box"
+        });
+        Self {
+            sing_box,
+            xray,
+            available: [false; 2],
+        }
+    }
+
+    pub async fn verify(&mut self) {
+        let (sing_box, xray) = tokio::join!(
+            check_core_version(CoreKind::SingBox, &self.sing_box),
+            check_core_version(CoreKind::Xray, &self.xray)
+        );
+        self.available = [sing_box.is_ok(), xray.is_ok()];
+    }
+
+    pub fn available(&self, kind: CoreKind) -> bool {
+        self.available[match kind {
+            CoreKind::SingBox => 0,
+            CoreKind::Xray => 1,
+        }]
+    }
+
+    pub fn ready(&self, choice: CoreChoice) -> bool {
+        choice.candidates().iter().any(|kind| self.available(*kind))
+    }
+
+    pub fn candidates(
+        &self,
+        choice: CoreChoice,
+        server: &Server,
+    ) -> Result<Vec<(CoreKind, &Path)>> {
+        let mut candidates = Vec::new();
+        let mut failures = Vec::new();
+        for &kind in choice.candidates() {
+            let result = kind.supports(server).and_then(|()| {
+                ensure!(self.available(kind), "Нужна версия {}", kind.version());
+                Ok(())
+            });
+            match result {
+                Ok(()) => candidates.push((
+                    kind,
+                    match kind {
+                        CoreKind::SingBox => self.sing_box.as_path(),
+                        CoreKind::Xray => self.xray.as_path(),
+                    },
+                )),
+                Err(error) => failures.push(format!("{}: {error}", kind.label())),
+            }
+        }
+        ensure!(!candidates.is_empty(), "{}", failures.join(" · "));
+        Ok(candidates)
+    }
+}
+
 pub fn executable() -> Result<PathBuf> {
     Ok(std::env::current_exe()?
         .parent()
@@ -29,20 +215,100 @@ pub fn configuration(s: &Server, ep: &Endpoint) -> Value {
     if s.security == "reality" {
         stream["realitySettings"] = json!({"serverName":s.sni,"fingerprint":s.fingerprint,"password":s.public_key,"shortId":s.short_id,"spiderX":s.spider_x,"mldsa65Verify":s.mldsa65_verify,"show":false});
     } else {
+        let fingerprint = if s.fingerprint == "none" {
+            "unsafe"
+        } else {
+            &s.fingerprint
+        };
         stream["tlsSettings"] =
-            json!({"serverName":s.sni,"allowInsecure":false,"fingerprint":s.fingerprint});
+            json!({"serverName":s.sni,"allowInsecure":false,"fingerprint":fingerprint});
         if !s.alpn.is_empty() {
             stream["tlsSettings"]["alpn"] = json!(s.alpn);
         }
     }
     match s.transport.as_str() {
-        "ws" => stream["wsSettings"] = json!({"path":s.path,"host":s.ws_host}),
+        "ws" | "httpupgrade" => {
+            let mut path = s.transport_path();
+            if s.early_data > 0 {
+                let join = if path.contains('?') { '&' } else { '?' };
+                path.push_str(&format!("{join}ed={}", s.early_data));
+            }
+            let field = if s.transport == "ws" {
+                "wsSettings"
+            } else {
+                "httpupgradeSettings"
+            };
+            stream[field] = json!({"path":path,"host":s.ws_host});
+        }
         "grpc" => {
             stream["grpcSettings"] = json!({"serviceName":s.service_name,"authority":s.authority,"multiMode":s.multi_mode})
         }
+        "xhttp" => {
+            stream["xhttpSettings"] =
+                json!({"path":s.path,"host":s.ws_host,"mode":s.transport_mode})
+        }
+        "tcp" if s.header_type == "http" => {
+            let hosts = transport_hosts(&s.ws_host);
+            stream["tcpSettings"] = json!({"header":{"type":"http","request":{
+                "path":[s.path], "headers":{"Host":hosts}
+            }}});
+        }
         _ => {}
     }
-    json!({"log":{"loglevel":"info","access":"none","dnsLog":false},"inbounds":[{"listen":"127.0.0.1","port":ep.port,"protocol":"socks","settings":{"auth":"password","accounts":[{"user":ep.username,"pass":ep.password}],"udp":false}}],"outbounds":[{"tag":"vpn","protocol":"vless","settings":{"vnext":[{"address":s.host,"port":s.port,"users":[{"id":s.user.to_string(),"encryption":"none","flow":s.flow}]}]},"streamSettings":stream}]})
+    json!({"log":{"loglevel":"info","access":"none","dnsLog":false},"inbounds":[{"listen":"127.0.0.1","port":ep.port,"protocol":"socks","settings":{"auth":"password","accounts":[{"user":ep.username,"pass":ep.password}],"udp":false}}],"outbounds":[{"tag":"vpn","protocol":"vless","settings":{"vnext":[{"address":s.host,"port":s.port,"users":[{"id":s.user.to_string(),"encryption":s.encryption,"flow":s.flow}]}]},"streamSettings":stream}]})
+}
+
+fn transport_hosts(host: &str) -> Vec<&str> {
+    host.split([',', '|']).filter(|v| !v.is_empty()).collect()
+}
+
+pub fn sing_box_configuration(s: &Server, ep: &Endpoint) -> Value {
+    let mut tls = json!({"enabled":true, "server_name":s.sni, "insecure":false});
+    if s.fingerprint != "none" {
+        tls["utls"] = json!({"enabled":true,"fingerprint":s.fingerprint});
+    }
+    if !s.alpn.is_empty() {
+        tls["alpn"] = json!(s.alpn);
+    }
+    if s.security == "reality" {
+        tls["reality"] = json!({"enabled":true,"public_key":s.public_key,"short_id":s.short_id});
+    }
+    let mut outbound = json!({
+        "type":"vless","tag":"vpn","server":s.host,"server_port":s.port,"uuid":s.user,
+        "flow":s.flow.strip_suffix("-udp443").unwrap_or(&s.flow),"network":"tcp","tls":tls,
+        "packet_encoding":s.packet_encoding.as_deref().unwrap_or("")
+    });
+    let transport = match s.transport.as_str() {
+        "ws" => {
+            let mut ws = json!({"type":"ws","path":s.transport_path()});
+            if !s.ws_host.is_empty() {
+                ws["headers"] = json!({"Host":s.ws_host});
+            }
+            if s.early_data > 0 {
+                ws["max_early_data"] = json!(s.early_data);
+                ws["early_data_header_name"] = json!(s.early_data_header);
+            }
+            ws
+        }
+        "httpupgrade" => json!({"type":"httpupgrade","path":s.transport_path(),"host":s.ws_host}),
+        "grpc" => json!({"type":"grpc","service_name":s.service_name}),
+        "http" => json!({"type":"http","path":s.path,"host":transport_hosts(&s.ws_host)}),
+        "quic" => json!({"type":"quic"}),
+        "tcp" if s.header_type == "http" => json!({"type":"http","method":"GET","path":s.path,
+            "headers":{"Host":transport_hosts(&s.ws_host)}}),
+        _ => Value::Null,
+    };
+    if !transport.is_null() {
+        outbound["transport"] = transport;
+    }
+    json!({
+        "log":{"level":"info"},
+        "dns":{"servers":[{"type":"local","tag":"system"}]},
+        "inbounds":[{"type":"mixed","tag":"local","listen":"127.0.0.1","listen_port":ep.port,
+            "users":[{"username":ep.username,"password":ep.password}]}],
+        "outbounds":[outbound],
+        "route":{"final":"vpn","default_domain_resolver":"system"}
+    })
 }
 pub fn command(path: &Path) -> Command {
     let mut c = Command::new(path);
@@ -51,7 +317,11 @@ pub fn command(path: &Path) -> Command {
         .stderr(Stdio::null())
         .kill_on_drop(true);
     for (k, _) in std::env::vars_os() {
-        if k.to_string_lossy().to_ascii_lowercase().starts_with("xray") {
+        let k_lower = k.to_string_lossy().to_ascii_lowercase();
+        if k_lower.starts_with("xray")
+            || k_lower.starts_with("sing_box")
+            || k_lower == "sslkeylogfile"
+        {
             c.env_remove(k);
         }
     }
@@ -75,6 +345,14 @@ fn fault_label(line: &[u8]) -> Option<&'static str> {
             "REALITY: failed to get fingerprint",
             "REALITY: отпечаток TLS не принят",
         ),
+        (
+            "REALITY verification failed",
+            "REALITY: сервер не подтвердил подлинность",
+        ),
+        (
+            "reality verification failed",
+            "REALITY: сервер не подтвердил подлинность",
+        ),
         ("x509:", "TLS до сервера: ошибка проверки сертификата"),
         (
             "failed to decode response header",
@@ -82,7 +360,10 @@ fn fault_label(line: &[u8]) -> Option<&'static str> {
         ),
         ("bad handshake", "Транспорт: сервер отклонил рукопожатие"),
         ("connection refused", "TCP: сервер отклонил соединение"),
-        ("no such host", "DNS: Xray не разрешил имя узла"),
+        ("no such host", "DNS: ядро не разрешило имя узла"),
+        ("i/o timeout", "TCP/TLS: таймаут подключения"),
+        ("decode config", "Ядро отклонило конфигурацию"),
+        ("unknown fingerprint", "Неподдерживаемый отпечаток TLS"),
     ];
     SIGNS
         .iter()
@@ -115,12 +396,19 @@ async fn read_faults(pipe: impl AsyncRead + Unpin, tx: watch::Sender<Option<&'st
 pub struct Core {
     pub endpoint: Endpoint,
     pub faults: watch::Receiver<Option<&'static str>>,
+    pub kind: CoreKind,
     child: Child,
     #[cfg(windows)]
     _job: winjob::Job,
 }
 impl Core {
     pub async fn start(path: &Path, server: &Server) -> Result<Self> {
+        Self::start_with(CoreKind::Xray, path, server).await
+    }
+
+    pub async fn start_with(kind: CoreKind, path: &Path, server: &Server) -> Result<Self> {
+        kind.supports(server)?;
+        let mut last_fault = None;
         for _ in 0..3 {
             let reservation = std::net::TcpListener::bind("127.0.0.1:0")?;
             let ep = Endpoint {
@@ -128,14 +416,19 @@ impl Core {
                 username: Uuid::new_v4().simple().to_string(),
                 password: Uuid::new_v4().simple().to_string(),
             };
-            let mut bytes = serde_json::to_vec(&configuration(server, &ep))?;
+            let config = match kind {
+                CoreKind::Xray => configuration(server, &ep),
+                CoreKind::SingBox => sing_box_configuration(server, &ep),
+            };
+            let bytes = Zeroizing::new(serde_json::to_vec(&config)?);
+            drop(config);
             drop(reservation);
             let mut child = command(path)
-                .args(["run", "-config", "stdin:", "-format", "json"])
+                .args(kind.args())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
-                .map_err(|_| anyhow::anyhow!("Не удалось запустить Xray"))?;
+                .map_err(|_| anyhow::anyhow!("Не удалось запустить {}", kind.label()))?;
             #[cfg(windows)]
             let job = winjob::Job::attach(&child)?;
             let (tx, faults) = watch::channel(None);
@@ -150,7 +443,6 @@ impl Core {
                 .take()
                 .ok_or_else(|| anyhow::anyhow!("Нет stdin ядра"))?;
             let written = stdin.write_all(&bytes).await;
-            bytes.zeroize();
             drop(stdin);
             if written.is_err() {
                 let _ = child.kill().await;
@@ -159,6 +451,7 @@ impl Core {
             let mut core = Self {
                 endpoint: ep,
                 faults,
+                kind,
                 child,
                 #[cfg(windows)]
                 _job: job,
@@ -180,8 +473,13 @@ impl Core {
                 tokio::time::sleep(Duration::from_millis(40)).await;
             }
             core.stop().await;
+            last_fault = (*core.faults.borrow()).or(last_fault);
         }
-        bail!("Xray не принял конфигурацию или порт недоступен")
+        bail!(
+            "{}: {}",
+            kind.label(),
+            last_fault.unwrap_or("ошибка конфигурации или порт не открылся")
+        )
     }
     pub fn alive(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
@@ -192,13 +490,26 @@ impl Core {
     }
 }
 pub async fn check_version(path: &Path) -> Result<()> {
+    check_core_version(CoreKind::Xray, path).await
+}
+
+pub async fn check_core_version(kind: CoreKind, path: &Path) -> Result<()> {
     let mut c = command(path);
     c.arg("version").stdout(Stdio::piped());
     let o = tokio::time::timeout(Duration::from_secs(5), c.output()).await??;
+    let version = String::from_utf8_lossy(&o.stdout);
+    let first = version.lines().next().unwrap_or_default();
+    let actual_version = match kind {
+        CoreKind::Xray => first
+            .strip_prefix("Xray ")
+            .and_then(|line| line.split_whitespace().next()),
+        CoreKind::SingBox => first.strip_prefix("sing-box version ").map(str::trim),
+    };
     ensure!(
-        o.status.success()
-            && String::from_utf8_lossy(&o.stdout).starts_with(&format!("Xray {XRAY_VERSION} ")),
-        "Нужен Xray 26.11.9"
+        o.status.success() && actual_version == Some(kind.version()),
+        "Нужен {} {}",
+        kind.label(),
+        kind.version()
     );
     Ok(())
 }

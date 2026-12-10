@@ -7,6 +7,8 @@ pub struct Server {
     pub id: Uuid,
     pub name: String,
     pub custom_name: Option<String>,
+    #[serde(default)]
+    pub country: String,
     pub auto: bool,
     pub source: Option<Uuid>,
     pub host: String,
@@ -27,8 +29,44 @@ pub struct Server {
     pub alpn: Vec<String>,
     pub spider_x: String,
     pub mldsa65_verify: String,
+    #[serde(default = "no_encryption")]
+    pub encryption: String,
+    #[serde(default)]
+    pub packet_encoding: Option<String>,
+    #[serde(default)]
+    pub header_type: String,
+    #[serde(default)]
+    pub transport_mode: String,
+    #[serde(default)]
+    pub early_data: u32,
+    #[serde(default)]
+    pub early_data_header: String,
 }
+
+fn no_encryption() -> String {
+    "none".into()
+}
+
 impl Server {
+    pub fn transport_path(&self) -> String {
+        let Some((path, query)) = self.path.split_once('?') else {
+            return self.path.clone();
+        };
+        if !matches!(self.transport.as_str(), "ws" | "httpupgrade") {
+            return self.path.clone();
+        }
+        let query = query
+            .split('&')
+            .filter(|pair| url::form_urlencoded::parse(pair.as_bytes()).all(|(key, _)| key != "ed"))
+            .collect::<Vec<_>>()
+            .join("&");
+        if query.is_empty() {
+            path.into()
+        } else {
+            format!("{path}?{query}")
+        }
+    }
+
     pub fn label(&self) -> &str {
         self.custom_name
             .as_deref()
@@ -37,8 +75,10 @@ impl Server {
     }
     pub fn connection_differences(&self, other: &Self) -> Vec<&'static str> {
         let reality = self.security == "reality" || other.security == "reality";
-        let tls = self.security == "tls" || other.security == "tls";
-        let ws = self.transport == "ws" || other.transport == "ws";
+        let http = self.transport != "tcp"
+            || other.transport != "tcp"
+            || !self.header_type.is_empty()
+            || !other.header_type.is_empty();
         let grpc = self.transport == "grpc" || other.transport == "grpc";
         [
             ("адрес", self.host != other.host),
@@ -49,7 +89,12 @@ impl Server {
             ("flow", self.flow != other.flow),
             ("SNI", self.sni != other.sni),
             ("отпечаток TLS", self.fingerprint != other.fingerprint),
-            ("ALPN", tls && self.alpn != other.alpn),
+            ("ALPN", self.alpn != other.alpn),
+            ("VLESS encryption", self.encryption != other.encryption),
+            (
+                "packet encoding",
+                self.packet_encoding != other.packet_encoding,
+            ),
             (
                 "публичный ключ REALITY",
                 reality && self.public_key != other.public_key,
@@ -60,8 +105,18 @@ impl Server {
                 "ML-DSA",
                 reality && self.mldsa65_verify != other.mldsa65_verify,
             ),
-            ("путь WS", ws && self.path != other.path),
-            ("Host WS", ws && self.ws_host != other.ws_host),
+            (
+                "путь транспорта",
+                http && self.transport_path() != other.transport_path(),
+            ),
+            ("Host транспорта", http && self.ws_host != other.ws_host),
+            ("HTTP header TCP", self.header_type != other.header_type),
+            ("режим XHTTP", self.transport_mode != other.transport_mode),
+            (
+                "early data",
+                self.early_data != other.early_data
+                    || self.early_data_header != other.early_data_header,
+            ),
             (
                 "сервис gRPC",
                 grpc && self.service_name != other.service_name,
@@ -80,6 +135,7 @@ impl Server {
             s.id = Uuid::nil();
             s.name.clear();
             s.custom_name = None;
+            s.country.clear();
             s.auto = false;
             s.source = None;
         }
@@ -100,6 +156,20 @@ pub enum Mode {
     Automatic,
     Backup,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Language {
+    #[default]
+    Russian,
+    English,
+}
 impl Mode {
     pub fn label(self) -> &'static str {
         match self {
@@ -112,6 +182,12 @@ impl Mode {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub core: crate::protocol::CoreChoice,
+    pub ports: crate::proxy::Ports,
+    pub browser: crate::chrome::Browser,
+    pub theme: Theme,
+    pub language: Language,
+    pub ip_probe_url: String,
     pub max_ping_ms: u64,
     pub interval_secs: u64,
     pub bad_checks: u32,
@@ -129,6 +205,12 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            core: crate::protocol::CoreChoice::Auto,
+            ports: crate::proxy::Ports::default(),
+            browser: crate::chrome::Browser::Chrome,
+            theme: Theme::Dark,
+            language: Language::Russian,
+            ip_probe_url: "https://api64.ipify.org".into(),
             max_ping_ms: 250,
             interval_secs: 15,
             bad_checks: 3,
@@ -175,6 +257,8 @@ pub struct Config {
     pub unavailable_profiles: Vec<UnavailableProfile>,
     pub subscriptions: Vec<Subscription>,
     pub settings: Settings,
+    pub rules: Vec<crate::routing::Rule>,
+    pub applications: Vec<crate::applications::Application>,
     pub mode: Mode,
     pub primary: Option<Uuid>,
 }
@@ -186,6 +270,8 @@ impl Default for Config {
             unavailable_profiles: vec![],
             subscriptions: vec![],
             settings: Settings::default(),
+            rules: vec![],
+            applications: vec![],
             mode: Mode::Manual,
             primary: None,
         }
@@ -302,6 +388,11 @@ pub struct State {
     pub importing: bool,
     pub import_feedback: Option<ImportFeedback>,
     pub proxy_ready: bool,
+    pub active_ports: Option<crate::proxy::Ports>,
+    pub core: Option<crate::protocol::CoreKind>,
+    pub cores: [bool; 2],
+    pub public_ip: Option<std::net::IpAddr>,
+    pub checking_ip: bool,
 }
 impl State {
     pub fn new(config: Config) -> Self {
@@ -318,6 +409,11 @@ impl State {
             importing: false,
             import_feedback: None,
             proxy_ready: false,
+            active_ports: None,
+            core: None,
+            cores: [false; 2],
+            public_ip: None,
+            checking_ip: false,
         }
     }
     pub fn event(&mut self, message: &str) {

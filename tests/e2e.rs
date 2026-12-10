@@ -69,6 +69,88 @@ async fn reality_and_vision_through_gateway() {
     gateway.await.unwrap().unwrap();
 }
 #[tokio::test]
+#[ignore = "requires official sing-box and a local HTTPS/REALITY peer: scripts/e2e.py"]
+async fn sing_box_reality_vision_via_http_connect() {
+    use std::sync::Arc;
+    use tokio::sync::Semaphore;
+    use vless_chrome_client::{
+        http_proxy::{self, Gateway, Policy},
+        protocol::{self, CoreKind},
+        proxy::Ports,
+    };
+    let path = PathBuf::from(std::env::var_os("SING_BOX_BINARY").expect("SING_BOX_BINARY fixture"));
+    protocol::check_core_version(CoreKind::SingBox, &path)
+        .await
+        .unwrap();
+    let ca = std::fs::read(std::env::var_os("VLESS_TEST_CA").unwrap()).unwrap();
+    let target = std::env::var("VLESS_TEST_TARGET").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, route) = watch::channel(Route::default());
+    let (_rules, rules) = watch::channel(Arc::new(vec![]));
+    let (stop, stop_rx) = watch::channel(false);
+    let gateway = tokio::spawn(http_proxy::serve(
+        listener,
+        Policy::Vpn,
+        Gateway {
+            route,
+            rules,
+            stop: stop_rx,
+            ports: Ports::default(),
+            permits: Arc::new(Semaphore::new(8)),
+        },
+    ));
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).unwrap())
+        .add_root_certificate(reqwest::Certificate::from_pem(&ca).unwrap())
+        .pool_max_idle_per_host(0)
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap();
+    for (generation, key) in ["VLESS_TEST_URI", "VLESS_TEST_VISION_URI"]
+        .iter()
+        .enumerate()
+    {
+        let server = parse_link(&std::env::var(key).unwrap()).unwrap();
+        let mut core = Core::start_with(CoreKind::SingBox, &path, &server)
+            .await
+            .unwrap();
+        tx.send_replace(Route {
+            endpoint: Some(core.endpoint.clone()),
+            generation: generation as u64 + 1,
+        });
+        assert_eq!(client.get(&target).send().await.unwrap().status(), 204);
+        core.stop().await;
+        assert!(!core.alive());
+        assert!(client.get(&target).send().await.is_err());
+    }
+    let mut untrusted = Core::start_with(
+        CoreKind::SingBox,
+        &path,
+        &parse_link(&std::env::var("VLESS_TEST_UNTRUSTED_URI").unwrap()).unwrap(),
+    )
+    .await
+    .unwrap();
+    tx.send_replace(Route {
+        endpoint: Some(untrusted.endpoint.clone()),
+        generation: 3,
+    });
+    assert!(client.get(&target).send().await.is_err());
+    let fault = tokio::time::timeout(
+        Duration::from_secs(5),
+        untrusted.faults.wait_for(|v| v.is_some()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(*fault, Some("TLS до сервера: ошибка проверки сертификата"));
+    drop(fault);
+    untrusted.stop().await;
+    stop.send(true).unwrap();
+    gateway.await.unwrap().unwrap();
+}
+#[tokio::test]
 #[ignore = "requires local TLS peer: scripts/e2e.py"]
 async fn tls_verification_enforced() {
     let path = PathBuf::from(std::env::var_os("XRAY_BINARY").unwrap());
@@ -161,6 +243,8 @@ async fn manual_route_survives_an_untrusted_probe_site() {
         .build()
         .unwrap();
     assert_eq!(client.get(&target).send().await.unwrap().status(), 204);
+    let remote_name = std::env::var("VLESS_BROWSER_TARGET").unwrap();
+    assert_eq!(client.get(remote_name).send().await.unwrap().status(), 200);
     #[cfg(windows)]
     verify_chrome_route().await;
     tx.send(Command::Shutdown).await.unwrap();

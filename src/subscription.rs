@@ -4,8 +4,9 @@ use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose as b64, Engine};
 use futures_util::StreamExt;
 use percent_encoding::percent_decode_str;
+use serde_json::Value;
 use std::{collections::HashMap, time::Duration};
-use url::Url;
+use url::{Host, Url};
 use uuid::Uuid;
 const LIMIT: usize = 2 * 1024 * 1024;
 pub fn parse_link(input: &str) -> Result<Server> {
@@ -19,14 +20,15 @@ pub fn parse_link(input: &str) -> Result<Server> {
         u.path().is_empty() || u.path() == "/",
         "Неподдерживаемый путь ссылки"
     );
-    let host = u
-        .host_str()
-        .ok_or_else(|| anyhow::anyhow!("Нет адреса сервера"))?
-        .trim_matches(['[', ']'])
-        .to_owned();
+    let host = match Host::parse(u.host_str().unwrap_or_default()) {
+        Ok(Host::Ipv6(ip)) => ip.to_string(),
+        Ok(host) => host.to_string(),
+        Err(_) => bail!("Неверный адрес сервера"),
+    };
     let port = u.port().unwrap_or(443);
     ensure!(port > 0, "Неверный порт");
-    let user = Uuid::parse_str(u.username()).map_err(|_| anyhow::anyhow!("Неверный UUID"))?;
+    let user = Uuid::parse_str(&percent_decode_str(u.username()).decode_utf8_lossy())
+        .map_err(|_| anyhow::anyhow!("Неверный UUID"))?;
     let mut q = HashMap::new();
     for (k, v) in u.query_pairs() {
         ensure!(!q.contains_key(k.as_ref()), "Повторяющийся параметр");
@@ -51,22 +53,27 @@ pub fn parse_link(input: &str) -> Result<Server> {
                 "spx",
                 "pqv",
                 "headerType",
+                "packetEncoding",
+                "packet_encoding",
+                "ed",
+                "eh",
                 "allowInsecure",
                 "insecure"
             ]
             .contains(&k.as_ref()),
             "Ссылка содержит неподдерживаемые параметры"
         );
+        ensure!(
+            !v.chars().any(char::is_control),
+            "Недопустимый символ в параметре"
+        );
         q.insert(k.into_owned(), v.into_owned());
     }
     let get = |k: &str, d: &str| q.get(k).cloned().unwrap_or_else(|| d.to_owned());
+    let encryption = get("encryption", "none");
     ensure!(
-        get("encryption", "none") == "none",
-        "VLESS Encryption не поддерживается"
-    );
-    ensure!(
-        get("headerType", "none") == "none",
-        "TCP header не поддерживается"
+        encryption == "none" || encryption.starts_with("mlkem768x25519plus."),
+        "Неподдерживаемый VLESS encryption"
     );
     for k in ["allowInsecure", "insecure"] {
         ensure!(
@@ -76,8 +83,12 @@ pub fn parse_link(input: &str) -> Result<Server> {
     }
     let transport = match get("type", "tcp").as_str() {
         "tcp" | "raw" => "tcp",
-        "ws" => "ws",
+        "ws" | "websocket" => "ws",
         "grpc" => "grpc",
+        "h2" | "http" => "http",
+        "httpupgrade" => "httpupgrade",
+        "xhttp" | "splithttp" => "xhttp",
+        "quic" => "quic",
         _ => bail!("Неподдерживаемый транспорт"),
     }
     .to_owned();
@@ -87,8 +98,19 @@ pub fn parse_link(input: &str) -> Result<Server> {
         "Нужен TLS или REALITY"
     );
     let flow = get("flow", "");
+    let flow = if flow == "none" { String::new() } else { flow };
+    let header_type = match get("headerType", "none").as_str() {
+        "none" | "" => String::new(),
+        "http" if transport == "tcp" => "http".into(),
+        _ => bail!("Неподдерживаемый TCP header"),
+    };
     ensure!(
-        flow.is_empty() || (flow == "xtls-rprx-vision" && transport == "tcp"),
+        flow.is_empty()
+            || (matches!(
+                flow.as_str(),
+                "xtls-rprx-vision" | "xtls-rprx-vision-udp443"
+            ) && transport == "tcp"
+                && header_type.is_empty()),
         "Vision поддерживается только на TCP"
     );
     let public_key = get("pbk", "");
@@ -108,19 +130,54 @@ pub fn parse_link(input: &str) -> Result<Server> {
         && security == "tls"
         && host.parse::<std::net::IpAddr>().is_ok()
         && matches!(url::Host::parse(ws_domain), Ok(url::Host::Domain(_)));
-    let sni = explicit
-        .unwrap_or(if ws_uses_ip { ws_domain } else { &host })
-        .to_owned();
+    let sni = explicit.unwrap_or(if ws_uses_ip { ws_domain } else { &host });
+    let sni = match Host::parse(sni) {
+        Ok(Host::Ipv6(ip)) => ip.to_string(),
+        Ok(host) => host.to_string(),
+        Err(_) if sni.parse::<std::net::IpAddr>().is_ok() => sni.to_owned(),
+        Err(_) => bail!("Неверное имя TLS/SNI"),
+    };
     let fingerprint = q
         .get("fp")
         .filter(|fp| !fp.is_empty())
         .cloned()
         .unwrap_or_else(|| "chrome".into());
-    let mode = get("mode", "gun");
+    let mode = get("mode", "");
+    match transport.as_str() {
+        "grpc" => ensure!(
+            matches!(mode.as_str(), "" | "gun" | "multi"),
+            "Неподдерживаемый gRPC mode"
+        ),
+        "xhttp" => ensure!(
+            matches!(
+                mode.as_str(),
+                "" | "auto" | "packet-up" | "stream-up" | "stream-one"
+            ),
+            "Неподдерживаемый XHTTP mode"
+        ),
+        _ => ensure!(mode.is_empty(), "Параметр mode неприменим к транспорту"),
+    }
+    let transport_mode = if transport == "xhttp" && mode != "auto" {
+        mode.clone()
+    } else {
+        String::new()
+    };
     ensure!(
-        ["gun", "multi"].contains(&mode.as_str()),
-        "Неподдерживаемый gRPC mode"
+        transport == "grpc"
+            || (get("serviceName", "").is_empty() && get("authority", "").is_empty()),
+        "Параметры gRPC неприменимы к транспорту"
     );
+    let packet_encoding = match (q.get("packetEncoding"), q.get("packet_encoding")) {
+        (Some(a), Some(b)) if a != b => bail!("Указаны разные packet encoding"),
+        (Some(a), _) | (_, Some(a)) => Some(match a.as_str() {
+            "none" | "" => String::new(),
+            "xudp" | "packetaddr" => a.clone(),
+            _ => bail!("Неподдерживаемый packet encoding"),
+        }),
+        _ => None,
+    };
+    let path = get("path", "/");
+    let (early_data, early_data_header) = early_data(&transport, &path, q.get("ed"), q.get("eh"))?;
     let name = percent_decode_str(u.fragment().unwrap_or(&host))
         .decode_utf8_lossy()
         .chars()
@@ -131,6 +188,7 @@ pub fn parse_link(input: &str) -> Result<Server> {
         id: Uuid::new_v4(),
         name,
         custom_name: None,
+        country: String::new(),
         auto: false,
         source: None,
         host,
@@ -143,7 +201,7 @@ pub fn parse_link(input: &str) -> Result<Server> {
         public_key,
         short_id,
         flow,
-        path: get("path", "/"),
+        path,
         ws_host,
         service_name: get("serviceName", ""),
         authority: get("authority", ""),
@@ -155,9 +213,72 @@ pub fn parse_link(input: &str) -> Result<Server> {
             .collect(),
         spider_x: get("spx", "/"),
         mldsa65_verify: get("pqv", ""),
+        encryption,
+        packet_encoding,
+        header_type,
+        transport_mode,
+        early_data,
+        early_data_header,
     };
     normalize_security(&mut server)?;
     Ok(server)
+}
+
+fn early_data(
+    transport: &str,
+    path: &str,
+    size: Option<&String>,
+    header: Option<&String>,
+) -> Result<(u32, String)> {
+    let mut url = Url::parse("https://example.invalid").expect("fixed URL");
+    url.set_query(path.split_once('?').map(|(_, query)| query));
+    let mut path_sizes = url
+        .query_pairs()
+        .filter_map(|(k, v)| (k == "ed").then(|| v.into_owned()));
+    let path_size = path_sizes.next();
+    if !matches!(transport, "ws" | "httpupgrade") {
+        ensure!(
+            size.is_none() && header.is_none(),
+            "Early data неприменимы к транспорту"
+        );
+        return Ok((0, String::new()));
+    }
+    ensure!(
+        path_sizes.next().is_none(),
+        "Повторяющийся параметр early data"
+    );
+    let parse = |v: &str| {
+        v.parse::<u32>()
+            .ok()
+            .filter(|n| *n <= 65535)
+            .ok_or_else(|| anyhow::anyhow!("Неверный размер early data"))
+    };
+    let path_size = path_size.as_deref().map(parse).transpose()?;
+    let explicit = size.map(|v| parse(v)).transpose()?;
+    ensure!(
+        path_size.zip(explicit).is_none_or(|(a, b)| a == b),
+        "Указаны разные размеры early data"
+    );
+    let size = explicit.or(path_size).unwrap_or_default();
+    let header = header.cloned().unwrap_or_else(|| {
+        if path_size.is_some() || explicit.is_some() {
+            "Sec-WebSocket-Protocol".into()
+        } else {
+            String::new()
+        }
+    });
+    ensure!(
+        header.len() <= 64
+            && header
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+        "Неверное имя заголовка early data"
+    );
+    ensure!(
+        size != 0 || header.is_empty() || header.eq_ignore_ascii_case("Sec-WebSocket-Protocol"),
+        "Заголовок early data указан без размера"
+    );
+    Ok((size, if size == 0 { String::new() } else { header }))
 }
 
 fn normalize_security(s: &mut Server) -> Result<()> {
@@ -165,6 +286,12 @@ fn normalize_security(s: &mut Server) -> Result<()> {
         s.security = "reality".into();
     }
     if s.security != "reality" {
+        ensure!(
+            s.short_id.is_empty()
+                && s.mldsa65_verify.is_empty()
+                && matches!(s.spider_x.as_str(), "" | "/"),
+            "Параметры REALITY требуют включённого REALITY"
+        );
         return Ok(());
     }
     ensure!(s.transport != "ws", "REALITY/WS не поддерживается");
@@ -182,18 +309,291 @@ fn normalize_security(s: &mut Server) -> Result<()> {
     if let Some(end) = s.short_id.find(',') {
         s.short_id.truncate(end);
     }
+    s.short_id.make_ascii_lowercase();
     ensure!(!s.sni.is_empty(), "Пустое имя сервера SNI для REALITY");
     ensure!(
         matches!(
             s.fingerprint.as_str(),
-            "chrome" | "firefox" | "safari" | "ios" | "edge" | "qq" | "random" | "randomized"
+            "chrome"
+                | "firefox"
+                | "safari"
+                | "ios"
+                | "edge"
+                | "qq"
+                | "random"
+                | "randomized"
+                | "randomizednoalpn"
+                | "360"
+                | "android"
         ),
         "Неподдерживаемый отпечаток TLS для REALITY"
     );
     Ok(())
 }
 
+fn check_fields(value: &Value, fields: &[&str]) -> Result<()> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("Ожидается объект JSON"))?;
+    ensure!(
+        object.keys().all(|key| fields.contains(&key.as_str())),
+        "Профиль sing-box содержит неподдерживаемые параметры"
+    );
+    Ok(())
+}
+
+fn string_field<'a>(value: &'a Value, field: &str) -> Result<Option<&'a str>> {
+    value
+        .get(field)
+        .map(|v| {
+            v.as_str()
+                .ok_or_else(|| anyhow::anyhow!("Неверный тип параметра JSON"))
+        })
+        .transpose()
+}
+
+fn string_list<'a>(value: &'a Value, field: &str) -> Result<Vec<&'a str>> {
+    match value.get(field) {
+        None => Ok(vec![]),
+        Some(Value::String(s)) => Ok(vec![s]),
+        Some(Value::Array(values)) => values
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .ok_or_else(|| anyhow::anyhow!("Неверный элемент списка JSON"))
+            })
+            .collect(),
+        Some(_) => bail!("Неверный список JSON"),
+    }
+}
+
+/// Read only a VLESS outbound from exported sing-box/NekoRay JSON. The surrounding
+/// configuration and the original JSON are never given to either core.
+fn sing_box_profile(profile: &Value) -> Result<Server> {
+    check_fields(
+        profile,
+        &[
+            "type",
+            "tag",
+            "server",
+            "server_port",
+            "uuid",
+            "flow",
+            "packet_encoding",
+            "network",
+            "tls",
+            "transport",
+            "domain_resolver",
+        ],
+    )?;
+    ensure!(
+        profile["type"] == "vless",
+        "Ожидается исходящий профиль VLESS"
+    );
+    ensure!(
+        profile
+            .get("domain_resolver")
+            .is_none_or(|value| value == "system"),
+        "Профиль использует отдельный DNS-резолвер"
+    );
+    ensure!(
+        matches!(string_field(profile, "network")?, None | Some("" | "tcp")),
+        "Требуется исходящее TCP-соединение"
+    );
+    let host =
+        string_field(profile, "server")?.ok_or_else(|| anyhow::anyhow!("Нет адреса сервера"))?;
+    let uuid = string_field(profile, "uuid")?.unwrap_or_default();
+    let port = profile["server_port"]
+        .as_u64()
+        .filter(|n| (1..=65535).contains(n))
+        .ok_or_else(|| anyhow::anyhow!("Неверный порт"))?;
+    // Validate before building a canonical URI, so JSON values cannot create extra URI fields.
+    let host = match host.parse::<std::net::Ipv6Addr>() {
+        Ok(ip) => format!("[{ip}]"),
+        Err(_) => Host::parse(host)
+            .map_err(|_| anyhow::anyhow!("Неверный адрес сервера"))?
+            .to_string(),
+    };
+    let uuid = Uuid::parse_str(uuid).map_err(|_| anyhow::anyhow!("Неверный UUID"))?;
+    let mut url = Url::parse(&format!("vless://{uuid}@{host}:{port}"))
+        .map_err(|_| anyhow::anyhow!("Неверный адрес сервера"))?;
+    url.set_fragment(string_field(profile, "tag")?);
+    {
+        let mut query = url.query_pairs_mut();
+        for (field, key) in [("flow", "flow"), ("packet_encoding", "packetEncoding")] {
+            if let Some(value) = string_field(profile, field)? {
+                query.append_pair(key, value);
+            }
+        }
+        let tls = &profile["tls"];
+        check_fields(
+            tls,
+            &[
+                "enabled",
+                "insecure",
+                "server_name",
+                "alpn",
+                "utls",
+                "reality",
+            ],
+        )?;
+        ensure!(tls["enabled"] == true, "Нужен TLS или REALITY");
+        ensure!(
+            tls.get("insecure").is_none_or(|v| *v == false),
+            "Отключение проверки TLS запрещено"
+        );
+        query.append_pair("security", "tls");
+        if let Some(name) = string_field(tls, "server_name")? {
+            query.append_pair("sni", name);
+        }
+        query.append_pair("alpn", &string_list(tls, "alpn")?.join(","));
+        if let Some(utls) = tls.get("utls") {
+            check_fields(utls, &["enabled", "fingerprint"])?;
+            if utls["enabled"] == true {
+                query.append_pair("fp", string_field(utls, "fingerprint")?.unwrap_or("chrome"));
+            } else {
+                query.append_pair("fp", "none");
+            }
+        } else {
+            query.append_pair("fp", "none");
+        }
+        if let Some(reality) = tls.get("reality") {
+            check_fields(reality, &["enabled", "public_key", "short_id"])?;
+            ensure!(
+                reality["enabled"] == true,
+                "Параметры REALITY требуют включённого REALITY"
+            );
+            let key = string_field(reality, "public_key")?.unwrap_or_default();
+            ensure!(!key.is_empty(), "Неверный REALITY key");
+            query.append_pair("pbk", key);
+            query.append_pair(
+                "sid",
+                string_field(reality, "short_id")?.unwrap_or_default(),
+            );
+        }
+        if let Some(transport) = profile.get("transport") {
+            check_fields(
+                transport,
+                &[
+                    "type",
+                    "host",
+                    "headers",
+                    "path",
+                    "method",
+                    "service_name",
+                    "max_early_data",
+                    "early_data_header_name",
+                ],
+            )?;
+            let kind = string_field(transport, "type")?.unwrap_or_default();
+            let hosts = string_list(transport, "host")?;
+            let mut headers = Vec::new();
+            if let Some(value) = transport.get("headers") {
+                check_fields(value, &["Host", "host"])?;
+                headers = string_list(
+                    value,
+                    if value.get("Host").is_some() {
+                        "Host"
+                    } else {
+                        "host"
+                    },
+                )?;
+            }
+            ensure!(
+                hosts.is_empty() || headers.is_empty(),
+                "Указаны разные параметры Host"
+            );
+            let from_header = !headers.is_empty();
+            let hosts = if from_header { headers } else { hosts };
+            if !hosts.is_empty() {
+                query.append_pair("host", &hosts.join(","));
+            }
+            match string_field(transport, "method")? {
+                Some("GET") if kind == "http" && from_header => {
+                    query
+                        .append_pair("type", "tcp")
+                        .append_pair("headerType", "http");
+                }
+                None | Some("") => {
+                    query.append_pair("type", kind);
+                }
+                _ => bail!("Неподдерживаемый метод HTTP-транспорта"),
+            }
+            for (field, key) in [
+                ("path", "path"),
+                ("service_name", "serviceName"),
+                ("early_data_header_name", "eh"),
+            ] {
+                if let Some(value) = string_field(transport, field)? {
+                    query.append_pair(key, value);
+                }
+            }
+            if let Some(value) = transport.get("max_early_data") {
+                let size = value
+                    .as_u64()
+                    .ok_or_else(|| anyhow::anyhow!("Неверный размер early data"))?;
+                query.append_pair("ed", &size.to_string());
+                if transport.get("early_data_header_name").is_none() {
+                    query.append_pair("eh", "");
+                }
+            }
+        }
+    }
+    parse_link(url.as_str())
+}
+
+fn entries(body: &str) -> Result<Vec<Value>> {
+    if body.starts_with(['[', '{', '"']) {
+        let v: Value = serde_json::from_str(body).map_err(|_| anyhow::anyhow!("Неверный JSON"))?;
+        if let Some(list) = v.as_array().or_else(|| v["links"].as_array()) {
+            return Ok(list.clone());
+        }
+        if v["type"] == "vless" {
+            return Ok(vec![v]);
+        }
+        if let Some(list) = v["outbounds"].as_array() {
+            return Ok(list
+                .iter()
+                .filter(|profile| profile["type"] == "vless")
+                .cloned()
+                .collect());
+        }
+        if let Some(link) = v.as_str() {
+            return Ok(vec![Value::String(link.into())]);
+        }
+        bail!("Нужны ссылки VLESS или исходящие профили VLESS sing-box");
+    }
+    Ok(body
+        .lines()
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && !v.starts_with('#'))
+        .map(|v| Value::String(v.into()))
+        .collect())
+}
+
+fn parse_entry(value: &Value) -> Result<Server> {
+    match value.as_str() {
+        Some(link) => parse_link(link),
+        None => sing_box_profile(value),
+    }
+}
+
+pub fn compare(server: &Server, reference: &str) -> Result<Vec<&'static str>> {
+    ensure!(reference.len() <= LIMIT, "Конфигурация слишком большая");
+    let list = entries(reference.trim().trim_start_matches('\u{feff}'))?;
+    ensure!(list.len() == 1, "Укажите ровно один рабочий профиль");
+    Ok(server.connection_differences(&parse_entry(&list[0])?))
+}
+
 pub fn normalize_saved_profiles(c: &mut Config) {
+    for server in &mut c.servers {
+        if server.early_data == 0 {
+            if let Ok((size, header)) = early_data(&server.transport, &server.path, None, None) {
+                server.early_data = size;
+                server.early_data_header = header;
+            }
+        }
+    }
     c.servers
         .retain_mut(|server| match normalize_security(server) {
             Ok(()) => true,
@@ -246,12 +646,10 @@ fn parse_entries(input: &str, show_unavailable: bool) -> Result<ImportReport> {
         "Получена веб-страница вместо подписки"
     );
     let decoded;
-    let is_link_list = input.starts_with("vless://")
-        || (show_unavailable
-            && input
-                .lines()
-                .any(|line| line.trim_start().starts_with("vless://")));
-    let body = if is_link_list || input.starts_with('[') || input.starts_with('{') {
+    let is_link_list = input
+        .lines()
+        .any(|line| line.trim_start().starts_with("vless://"));
+    let body = if is_link_list || input.starts_with(['[', '{', '"']) {
         input
     } else {
         let compact: String = input.chars().filter(|c| !c.is_whitespace()).collect();
@@ -267,27 +665,7 @@ fn parse_entries(input: &str, show_unavailable: bool) -> Result<ImportReport> {
         decoded = String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("Подписка не UTF-8"))?;
         decoded.trim()
     };
-    let links: Vec<String> = if body.starts_with('[') || body.starts_with('{') {
-        let v: serde_json::Value =
-            serde_json::from_str(body).map_err(|_| anyhow::anyhow!("Неверный JSON"))?;
-        let a = v
-            .as_array()
-            .or_else(|| v.get("links").and_then(|x| x.as_array()))
-            .ok_or_else(|| anyhow::anyhow!("Поддерживается JSON массив ссылок или links"))?;
-        a.iter()
-            .map(|x| {
-                x.as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| anyhow::anyhow!("Неверная строка JSON"))
-            })
-            .collect::<Result<_>>()?
-    } else {
-        body.lines()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(str::to_owned)
-            .collect()
-    };
+    let links = entries(body)?;
     ensure!(
         !links.is_empty() && links.len() <= 200,
         "Допустимо 1–200 серверов"
@@ -295,14 +673,24 @@ fn parse_entries(input: &str, show_unavailable: bool) -> Result<ImportReport> {
     let mut servers: Vec<Server> = vec![];
     let mut unavailable = Vec::new();
     for (index, link) in links.iter().enumerate() {
-        match parse_link(link).with_context(|| format!("Запись {}", index + 1)) {
+        match parse_entry(link).with_context(|| format!("Запись {}", index + 1)) {
             Ok(server) => {
                 if !servers.iter().any(|old| old.same_endpoint(&server)) {
                     servers.push(server);
                 }
             }
             Err(err) if show_unavailable => {
-                unavailable.push(unavailable_profile(link, index + 1, &err));
+                let mut profile =
+                    unavailable_profile(link.as_str().unwrap_or_default(), index + 1, &err);
+                if link["type"] == "vless" {
+                    profile.label = format!("Профиль {n}", n = index + 1);
+                    profile.address = link["server"]
+                        .as_str()
+                        .filter(|v| valid_server_name(v))
+                        .unwrap_or_default()
+                        .into();
+                }
+                unavailable.push(profile);
             }
             Err(err) => return Err(err),
         }
@@ -311,6 +699,11 @@ fn parse_entries(input: &str, show_unavailable: bool) -> Result<ImportReport> {
         servers,
         unavailable,
     })
+}
+fn valid_server_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 253
+        && (Host::parse(s).is_ok() || s.parse::<std::net::IpAddr>().is_ok())
 }
 fn unavailable_profile(link: &str, index: usize, error: &anyhow::Error) -> UnavailableProfile {
     let url = (link.len() <= 16384)
@@ -435,6 +828,7 @@ pub fn merge_import(c: &mut Config, report: ImportReport, source: Option<Uuid>) 
             s.id = old.id;
             s.auto = old.auto;
             s.custom_name = old.custom_name.clone();
+            s.country = old.country.clone();
         }
         updated.push(s);
     }

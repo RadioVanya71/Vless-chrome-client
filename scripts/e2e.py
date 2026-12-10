@@ -105,7 +105,10 @@ def main(qq_peer=None):
                 return
             subprocess.run(['cargo', 'test', '--locked', '--lib', 'health::tests::production_probe_through_private_socks',
                             '--', '--ignored', '--exact'], cwd=root, env=env, check=True)
-            subprocess.run(['cargo', 'test', '--locked', '--test', 'e2e', '--', '--ignored', '--test-threads=1'], cwd=root, env=env, check=True)
+            tests = ['cargo', 'test', '--locked', '--test', 'e2e', '--', '--ignored', '--test-threads=1']
+            if not env.get('SING_BOX_BINARY'):
+                tests += ['--skip', 'sing_box_reality_vision_via_http_connect']
+            subprocess.run(tests, cwd=root, env=env, check=True)
         finally:
             peer.terminate()
             try:

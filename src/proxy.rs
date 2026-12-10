@@ -1,6 +1,11 @@
 //! Stable TCP-only SOCKS5 gateway. Never resolve destination DNS locally.
 use anyhow::{bail, ensure, Result};
-use std::{net::Ipv4Addr, sync::Arc, time::Duration};
+use serde::{Deserialize, Serialize};
+use std::{
+    net::{IpAddr, Ipv4Addr},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -19,6 +24,42 @@ pub struct Route {
     pub generation: u64,
 }
 pub const PORT: u16 = 10808;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ports {
+    pub socks: u16,
+    pub http: u16,
+    pub selected: u16,
+    pub except: u16,
+}
+
+impl Default for Ports {
+    fn default() -> Self {
+        Self {
+            socks: PORT,
+            http: 10809,
+            selected: 10810,
+            except: 10811,
+        }
+    }
+}
+
+impl Ports {
+    pub fn all(self) -> [u16; 4] {
+        [self.socks, self.http, self.selected, self.except]
+    }
+    pub fn validate(self) -> Result<()> {
+        let all = self.all();
+        ensure!(
+            all.iter()
+                .enumerate()
+                .all(|(i, p)| *p >= 1024 && !all[..i].contains(p)),
+            "Порты должны быть разными и находиться в диапазоне 1024–65535"
+        );
+        Ok(())
+    }
+}
 pub async fn authenticate(ep: &Endpoint) -> Result<TcpStream> {
     let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, ep.port)).await?;
     s.write_all(&[5, 1, 2]).await?;
@@ -77,24 +118,56 @@ async fn negotiate(c: &mut TcpStream, endpoint: Option<Endpoint>) -> Result<TcpS
         c.write_all(&[5, 2, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
         bail!("No route");
     };
-    let mut upstream = match authenticate(&ep).await {
-        Ok(v) => v,
+    let (upstream, response) = match request(&ep, &address).await {
+        Ok(result) => result,
         Err(e) => {
             c.write_all(&[5, 1, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
             return Err(e);
         }
     };
+    c.write_all(&response).await?;
+    ensure!(response[1] == 0, "Refused");
+    Ok(upstream)
+}
+
+async fn request(ep: &Endpoint, address: &[u8]) -> Result<(TcpStream, Vec<u8>)> {
+    let mut upstream = authenticate(ep).await?;
     let mut request = vec![5, 1, 0];
-    request.extend(address);
+    request.extend_from_slice(address);
     upstream.write_all(&request).await?;
+    let mut header = [0; 4];
     upstream.read_exact(&mut header).await?;
     ensure!(header[0] == 5 && header[2] == 0, "Bad upstream");
     let address = read_address(&mut upstream, header[3]).await?;
     let mut response = header[..3].to_vec();
     response.extend(address);
-    c.write_all(&response).await?;
-    ensure!(header[1] == 0, "Refused");
-    Ok(upstream)
+    Ok((upstream, response))
+}
+
+pub async fn connect(ep: &Endpoint, host: &str, port: u16) -> Result<TcpStream> {
+    let mut address = Vec::new();
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => {
+            address.push(1);
+            address.extend(ip.octets());
+        }
+        Ok(IpAddr::V6(ip)) => {
+            address.push(4);
+            address.extend(ip.octets());
+        }
+        Err(_) => {
+            ensure!(
+                !host.is_empty() && host.len() <= 255 && host.is_ascii(),
+                "Invalid SOCKS address"
+            );
+            address.extend([3, host.len() as u8]);
+            address.extend(host.as_bytes());
+        }
+    }
+    address.extend(port.to_be_bytes());
+    let (stream, response) = request(ep, &address).await?;
+    ensure!(response[1] == 0, "Refused");
+    Ok(stream)
 }
 async fn connection(mut c: TcpStream, mut route: watch::Receiver<Route>) {
     let initial = route.borrow_and_update().clone();
@@ -108,7 +181,13 @@ async fn connection(mut c: TcpStream, mut route: watch::Receiver<Route>) {
     tokio::select! {_=work=>{},_=route.changed()=>{}}
 }
 pub async fn bind() -> Result<TcpListener> {
-    Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)).await?)
+    bind_port(PORT).await
+}
+
+pub async fn bind_port(port: u16) -> Result<TcpListener> {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .await
+        .map_err(|error| anyhow::anyhow!("Порт {port} недоступен ({})", error.kind()))
 }
 pub async fn serve(
     listener: TcpListener,

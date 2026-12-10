@@ -16,6 +16,23 @@ fn start() -> anyhow::Result<()> {
         .enable_all()
         .build()?;
     let (tx, rx) = tokio::sync::mpsc::channel(64);
+    #[cfg(windows)]
+    let native = {
+        let state = state.clone();
+        let dir = dir.clone();
+        let tx = tx.clone();
+        rt.spawn(async move {
+            if vless_chrome_client::native::windows::serve(dir, tx)
+                .await
+                .is_err()
+            {
+                state
+                    .lock()
+                    .unwrap()
+                    .event("Сбой локального канала расширения");
+            }
+        })
+    };
     let worker = rt.spawn(failover::run(
         state.clone(),
         rx,
@@ -36,6 +53,8 @@ fn start() -> anyhow::Result<()> {
     rt.block_on(async {
         let _ = tx.send(failover::Command::Shutdown).await;
         let _ = tokio::time::timeout(std::time::Duration::from_secs(10), worker).await;
+        #[cfg(windows)]
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), native).await;
     });
     rt.shutdown_timeout(std::time::Duration::from_secs(2));
     drop(lock);

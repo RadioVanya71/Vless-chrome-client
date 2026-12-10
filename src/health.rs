@@ -1,12 +1,11 @@
 use crate::{
     model::{Server, Settings},
-    protocol::Core,
+    protocol::{Core, CorePaths},
     proxy::Endpoint,
 };
 use anyhow::{ensure, Result};
 use futures_util::{stream, StreamExt};
 use std::{
-    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -16,6 +15,48 @@ pub const DEFAULT_PROBE: &str = "https://www.gstatic.com/generate_204";
 const BACKUP_PROBE: &str = "https://cp.cloudflare.com/generate_204";
 pub type Measurement = std::result::Result<f64, String>;
 pub type Sample = (Uuid, Measurement, u64);
+
+pub async fn start_probed(
+    paths: &CorePaths,
+    server: &Server,
+    settings: &Settings,
+    manual: bool,
+) -> Result<(Core, Measurement)> {
+    let mut unverified: Option<Core> = None;
+    let mut failures = Vec::new();
+    for (kind, path) in paths.candidates(settings.core, server)? {
+        let mut core = match Core::start_with(kind, path, server).await {
+            Ok(core) => core,
+            Err(error) => {
+                failures.push(error.to_string());
+                continue;
+            }
+        };
+        match observed_probe(&core.endpoint, settings, core.faults.clone()).await {
+            Ok(ms) => {
+                if let Some(mut earlier) = unverified.take() {
+                    earlier.stop().await;
+                }
+                return Ok((core, Ok(ms)));
+            }
+            Err(error) => {
+                let error = error.to_string();
+                failures.push(format!("{}: {error}", kind.label()));
+                if manual && unverified.is_none() {
+                    unverified = Some(core);
+                } else {
+                    core.stop().await;
+                }
+            }
+        }
+    }
+    if let Some(core) = unverified {
+        return Ok((core, Err(failures.join(" · "))));
+    }
+    let peer = peer_diagnostic(server).await;
+    anyhow::bail!("{peer}. {}", failures.join(" · "))
+}
+
 pub async fn probe(ep: &Endpoint, s: &Settings) -> Result<f64> {
     probe_with_client(ep, s, reqwest::Client::builder()).await
 }
@@ -30,7 +71,7 @@ pub async fn observed_probe(
     if let Err(err) = &result {
         if faults.has_changed().unwrap_or(false) {
             if let Some(label) = *faults.borrow() {
-                anyhow::bail!("{err}. Xray во время проверки: {label}");
+                anyhow::bail!("{err}. Ядро во время проверки: {label}");
             }
         }
     }
@@ -64,27 +105,71 @@ async fn probe_with_client(
     s: &Settings,
     builder: reqwest::ClientBuilder,
 ) -> Result<f64> {
-    let url = url::Url::parse(s.probe_url.trim())
-        .map_err(|_| anyhow::anyhow!("Неверный URL проверки"))?;
-    ensure!(
-        url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
-        "Проверка требует HTTPS"
-    );
-    let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{}", ep.port))
-        .map_err(|_| anyhow::anyhow!("Не удалось настроить локальный SOCKS5"))?
-        .basic_auth(&ep.username, &ep.password);
-    let client = builder
-        .no_proxy()
-        .proxy(proxy)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(s.timeout_secs))
-        .build()
-        .map_err(|_| anyhow::anyhow!("Не удалось создать клиент HTTPS"))?;
+    let url = https_url(&s.probe_url)?;
+    let client = proxy_client(ep, s.timeout_secs, builder)?;
     if s.check_page {
         return request(&client, url.as_str(), true).await;
     }
     let backup = (url.as_str() == DEFAULT_PROBE).then_some(BACKUP_PROBE);
     check_targets(&client, url.as_str(), backup).await
+}
+
+fn https_url(input: &str) -> Result<url::Url> {
+    let url =
+        url::Url::parse(input.trim()).map_err(|_| anyhow::anyhow!("Неверный URL проверки"))?;
+    ensure!(
+        url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
+        "Проверка требует HTTPS"
+    );
+    Ok(url)
+}
+
+fn proxy_client(
+    ep: &Endpoint,
+    timeout: u64,
+    builder: reqwest::ClientBuilder,
+) -> Result<reqwest::Client> {
+    let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{}", ep.port))
+        .map_err(|_| anyhow::anyhow!("Не удалось настроить локальный SOCKS5"))?
+        .basic_auth(&ep.username, &ep.password);
+    builder
+        .no_proxy()
+        .proxy(proxy)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(timeout))
+        .build()
+        .map_err(|_| anyhow::anyhow!("Не удалось создать клиент HTTPS"))
+}
+
+pub async fn check_ip(endpoint: &Endpoint, settings: &Settings) -> Result<std::net::IpAddr> {
+    let url = https_url(&settings.ip_probe_url)?;
+    let client = proxy_client(endpoint, settings.timeout_secs, reqwest::Client::builder())?;
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| anyhow::anyhow!(request_failure(&e)))?;
+    ensure!(
+        response.status() == reqwest::StatusCode::OK,
+        "Проверка IP вернула HTTP {}",
+        response.status().as_u16()
+    );
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| anyhow::anyhow!("Не удалось прочитать ответ проверки IP"))?
+    {
+        ensure!(
+            bytes.len() + chunk.len() <= 128,
+            "Ответ проверки IP превышает 128 байт"
+        );
+        bytes.extend(chunk);
+    }
+    std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .ok_or_else(|| anyhow::anyhow!("Сервис проверки не вернул IP"))
 }
 
 async fn check_targets(client: &reqwest::Client, url: &str, backup: Option<&str>) -> Result<f64> {
@@ -123,31 +208,40 @@ async fn request(client: &reqwest::Client, url: &str, check_page: bool) -> Resul
 }
 /// Only the configured VLESS peer is contacted here. The website is always probed over SOCKS.
 async fn peer_diagnostic(server: &Server) -> &'static str {
-    let connect = async {
-        let addresses = tokio::net::lookup_host((server.host.as_str(), server.port))
-            .await
-            .map_err(|_| "DNS сервера недоступен")?
-            .collect::<Vec<_>>();
-        if addresses.is_empty() {
-            return Err("DNS сервера недоступен");
-        }
-        tokio::net::TcpStream::connect(addresses.as_slice())
-            .await
-            .map(|_| "TCP доступен")
-            .map_err(|_| "TCP-порт недоступен")
+    let addresses = match tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::net::lookup_host((server.host.as_str(), server.port)),
+    )
+    .await
+    {
+        Ok(Ok(addresses)) => addresses.collect::<Vec<_>>(),
+        Ok(Err(_)) => return "DNS сервера недоступен",
+        Err(_) => return "Таймаут DNS сервера",
     };
-    match tokio::time::timeout(Duration::from_secs(3), connect).await {
-        Ok(Ok(stage)) | Ok(Err(stage)) => stage,
-        Err(_) => "Таймаут DNS/TCP",
+    if addresses.is_empty() {
+        return "DNS сервера недоступен";
+    }
+    if server.transport == "quic" {
+        return "DNS сервера доступен, транспорт QUIC использует UDP";
+    }
+    match tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::net::TcpStream::connect(addresses.as_slice()),
+    )
+    .await
+    {
+        Ok(Ok(_)) => "TCP доступен",
+        Ok(Err(_)) => "TCP-порт недоступен",
+        Err(_) => "Таймаут TCP",
     }
 }
 
 pub fn short_reason(reason: &str) -> &'static str {
-    if reason.contains("Xray во время проверки: REALITY:") {
+    if reason.contains("во время проверки: REALITY:") {
         "Ошибка REALITY"
-    } else if reason.contains("Xray во время проверки: TLS до сервера:") {
+    } else if reason.contains("во время проверки: TLS до сервера:") {
         "TLS сервера"
-    } else if reason.contains("Xray во время проверки: VLESS:") {
+    } else if reason.contains("во время проверки: VLESS:") {
         "Ошибка VLESS"
     } else if reason.contains("сертификат HTTPS-сайта") {
         "TLS сайта"
@@ -160,8 +254,10 @@ pub fn short_reason(reason: &str) -> &'static str {
     } else if reason.starts_with("Таймаут") || reason.contains("время ожидания")
     {
         "Таймаут"
-    } else if reason.contains("Xray") {
-        "Сбой Xray"
+    } else if reason.contains("Ядро отклонило конфигурацию") {
+        "Ошибка конфигурации"
+    } else if reason.contains("требует Xray") || reason.contains("требует sing-box") {
+        "Нужно другое ядро"
     } else if reason.contains("HTTP ") {
         "Ответ сайта"
     } else {
@@ -171,7 +267,7 @@ pub fn short_reason(reason: &str) -> &'static str {
 
 /// Samples are delivered incrementally, not after the slowest server finishes.
 pub async fn round(
-    path: PathBuf,
+    paths: CorePaths,
     servers: Vec<Server>,
     settings: Settings,
     limiter: Arc<Semaphore>,
@@ -180,24 +276,17 @@ pub async fn round(
 ) {
     let concurrency = settings.concurrency;
     stream::iter(servers.into_iter().map(|s| {
-        let path = path.clone();
+        let paths = paths.clone();
         let settings = settings.clone();
         let limiter = limiter.clone();
         async move {
             let _permit = limiter.acquire_owned().await.ok();
             let work = async {
-                let mut core = Core::start(&path, &s).await?;
-                let result = observed_probe(&core.endpoint, &settings, core.faults.clone()).await;
+                let (mut core, result) = start_probed(&paths, &s, &settings, false).await?;
                 core.stop().await;
-                match result {
-                    Ok(ms) => Ok(ms),
-                    Err(reason) => {
-                        let stage = peer_diagnostic(&s).await;
-                        Err(anyhow::anyhow!("{stage}. HTTPS через профиль: {reason}"))
-                    }
-                }
+                result.map_err(anyhow::Error::msg)
             };
-            let budget = Duration::from_secs(2 * settings.timeout_secs + 22);
+            let budget = Duration::from_secs(4 * settings.timeout_secs + 38);
             let result = match tokio::time::timeout(budget, work).await {
                 Ok(result) => result.map_err(|err| err.to_string()),
                 Err(_) => Err("Истекло время запуска и проверки профиля".into()),
@@ -218,6 +307,7 @@ pub async fn round(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     async fn responder(status: &str, body: &str) -> String {

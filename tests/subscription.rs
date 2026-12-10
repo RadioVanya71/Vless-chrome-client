@@ -46,7 +46,7 @@ fn plaintext_rejected() {
 }
 #[test]
 fn transport_rejected() {
-    assert!(parse_link(&URI.replace("type=tcp", "type=xhttp")).is_err());
+    assert!(parse_link(&URI.replace("type=tcp", "type=unknown")).is_err());
 }
 #[test]
 fn unknown_rejected() {
@@ -254,4 +254,68 @@ fn tls_with_reality_key_is_never_run_as_plain_tls() {
     let changed = parse_link(&legacy.replace("000000000001@", "000000000002@")).unwrap();
     assert_eq!(prepared.connection_differences(&changed), vec!["UUID"]);
     assert_eq!(parse_link(URI).unwrap().security, "tls");
+}
+
+#[test]
+fn import_and_compare_neko_json_without_executing_its_routes() {
+    let profile = serde_json::json!({
+        "route": {"final": "outside"},
+        "outbounds": [
+            {"type": "direct", "tag": "outside"},
+            {"type":"vless", "tag":"Fixture", "server":"example.com", "server_port":443,
+                "uuid":"00000000-0000-0000-0000-000000000001",
+                "packet_encoding":"xudp",
+                "tls":{"enabled":true, "server_name":"example.com",
+                    "utls":{"enabled":true,"fingerprint":"chrome"}, "alpn":["http/1.1"]},
+                "transport":{"type":"ws","path":"/ws?tenant=example",
+                    "headers":{"Host":"cdn.example"},"max_early_data":2048,
+                    "early_data_header_name":"Sec-WebSocket-Protocol"}}
+        ]
+    })
+    .to_string();
+    let server = parse_link(URI).unwrap();
+    let report = parse(&profile).unwrap();
+    assert_eq!(report.len(), 1);
+    let parsed = &report[0];
+    assert_eq!(parsed.packet_encoding.as_deref(), Some("xudp"));
+    assert_eq!(parsed.early_data, 2048);
+    assert_eq!(parsed.transport_path(), "/ws?tenant=example");
+    let differences = vless_chrome_client::subscription::compare(&server, &profile).unwrap();
+    assert!(differences.contains(&"packet encoding"));
+    assert!(differences.contains(&"транспорт"));
+    assert!(differences.contains(&"ALPN"));
+    assert!(!differences.contains(&"UUID"));
+    assert!(
+        parse(&profile.replace("\"enabled\":true", "\"enabled\":true,\"insecure\":true")).is_err()
+    );
+}
+
+#[test]
+fn additional_transports_keep_the_provider_fields() {
+    let uri = URI.replace(
+        "type=tcp",
+        "type=xhttp&mode=packet-up&host=cdn.example&path=%2Fx",
+    );
+    let s = parse_link(&uri).unwrap();
+    let ep = Endpoint {
+        port: 11000,
+        username: "test".into(),
+        password: "test".into(),
+    };
+    let stream = &configuration(&s, &ep)["outbounds"][0]["streamSettings"];
+    assert_eq!(stream["xhttpSettings"]["mode"], "packet-up");
+    assert_eq!(stream["xhttpSettings"]["host"], "cdn.example");
+
+    let uri = URI.replace(
+        "type=tcp",
+        "type=h2&host=foo.example%7Cbar.example&path=%2Fh2",
+    );
+    let s = parse_link(&uri).unwrap();
+    let cfg = vless_chrome_client::protocol::sing_box_configuration(&s, &ep);
+    assert_eq!(
+        cfg["outbounds"][0]["transport"]["host"],
+        serde_json::json!(["foo.example", "bar.example"])
+    );
+    assert_eq!(cfg["outbounds"][0]["transport"]["path"], "/h2");
+    assert_eq!(cfg["outbounds"][0]["tls"]["insecure"], false);
 }

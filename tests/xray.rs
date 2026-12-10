@@ -1,14 +1,56 @@
 use std::path::PathBuf;
 use tokio::io::AsyncWriteExt;
 use vless_chrome_client::{
-    protocol::{self, Core},
+    protocol::{self, Core, CoreKind},
     proxy::Endpoint,
     subscription::parse_link,
 };
+
 #[tokio::test]
-#[ignore = "requires XRAY_BINARY pinned binary"]
+#[ignore = "requires XRAY_BINARY and SING_BOX_BINARY pinned binaries"]
 async fn supported_configs_and_core_lifecycle() {
-    let path = PathBuf::from(std::env::var_os("XRAY_BINARY").expect("Set XRAY_BINARY"));
-    protocol::check_version(&path).await.unwrap();
-    for params in ["type=tcp&security=tls","type=ws&security=tls&host=example.com&path=%2Fws","type=grpc&security=tls&serviceName=service","type=tcp&security=tls&flow=xtls-rprx-vision","type=tcp&security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd&flow=xtls-rprx-vision","type=grpc&security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd&serviceName=service"]{let s=parse_link(&format!("vless://00000000-0000-0000-0000-000000000001@example.com:443?{params}&sni=example.com")).unwrap();let ep=Endpoint{port:10999,username:"u".into(),password:"p".into()};let mut child=protocol::command(&path).args(["run","-test","-config","stdin:","-format","json"]).spawn().unwrap();child.stdin.take().unwrap().write_all(&serde_json::to_vec(&protocol::configuration(&s,&ep)).unwrap()).await.unwrap();assert!(child.wait().await.unwrap().success());let mut core=Core::start(&path,&s).await.unwrap();assert!(core.alive());core.stop().await;assert!(!core.alive());}
+    for (kind, path, parameters) in [
+        (CoreKind::Xray, "XRAY_BINARY", &[
+            "type=tcp&security=tls",
+            "type=ws&security=tls&host=example.com&path=%2Fws%3Fed%3D1024",
+            "type=grpc&security=tls&serviceName=service&authority=example.com",
+            "type=httpupgrade&security=tls&host=example.com&path=%2Fws",
+            "type=xhttp&security=tls&host=example.com&mode=packet-up&path=%2Fx",
+            "type=tcp&security=tls&headerType=http&host=example.com",
+            "type=tcp&security=tls&flow=xtls-rprx-vision",
+            "type=tcp&security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd&flow=xtls-rprx-vision",
+        ][..]),
+        (CoreKind::SingBox, "SING_BOX_BINARY", &[
+            "type=tcp&security=tls",
+            "type=ws&security=tls&host=example.com&path=%2Fws%3Fed%3D1024",
+            "type=grpc&security=tls&serviceName=service",
+            "type=httpupgrade&security=tls&host=example.com&path=%2Fws",
+            "type=http&security=tls&host=example.com&path=%2Fh2",
+            "type=quic&security=tls",
+            "type=tcp&security=tls&headerType=http&host=example.com",
+            "type=tcp&security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd&flow=xtls-rprx-vision",
+        ][..]),
+    ] {
+        let path = PathBuf::from(std::env::var_os(path).expect("Supply the pinned official core"));
+        protocol::check_core_version(kind, &path).await.unwrap();
+        for params in parameters {
+            let server = parse_link(&format!(
+                "vless://00000000-0000-0000-0000-000000000001@example.com:443?{params}&sni=example.com"
+            )).unwrap();
+            let endpoint = Endpoint { port: 10999, username: "u".into(), password: "p".into() };
+            let (args, config) = match kind {
+                CoreKind::Xray => (&["run", "-test", "-config", "stdin:", "-format", "json"][..],
+                    protocol::configuration(&server, &endpoint)),
+                CoreKind::SingBox => (&["check", "-c", "stdin"][..],
+                    protocol::sing_box_configuration(&server, &endpoint)),
+            };
+            let mut child = protocol::command(&path).args(args).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(&serde_json::to_vec(&config).unwrap()).await.unwrap();
+            assert!(child.wait().await.unwrap().success(), "{} {params}", kind.label());
+            let mut core = Core::start_with(kind, &path, &server).await.unwrap();
+            assert!(core.alive());
+            core.stop().await;
+            assert!(!core.alive());
+        }
+    }
 }
