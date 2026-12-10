@@ -565,13 +565,23 @@ fn traffic_bar(ctx: &egui::Context, rates: &crate::traffic::Rates, language: Lan
                 .inner_margin(egui::Margin::symmetric(12, 6)),
         )
         .show(ctx, |ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let layout = egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true);
+            ui.with_layout(layout, |ui| {
                 for (label, rate) in [("Напрямую", rates.direct), ("Через VPN", rates.vpn)]
                 {
                     let down = format_rate(rate.download, language);
                     let up = format_rate(rate.upload, language);
-                    ui.label(
-                        RichText::new(format!("{}  ↓ {down}  ↑ {up}", tr(ctx, label))).size(12.0),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "{}  {} {down}  {} {up}",
+                                tr(ctx, label),
+                                tr(ctx, "Приём"),
+                                tr(ctx, "Отдача"),
+                            ))
+                            .size(12.0),
+                        )
+                        .extend(),
                     )
                     .on_hover_text(tr(ctx, "Трафик приложений через локальный прокси"));
                 }
@@ -719,6 +729,12 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
                 .and_then(|q| q.last_error.as_deref())
             {
                 ui.colored_label(tone(ui.ctx(), WARN), error);
+                if ui
+                    .link(tr(ui.ctx(), "Настроить адрес HTTPS-проверки"))
+                    .clicked()
+                {
+                    destination = Some(Page::Settings);
+                }
             }
         }
         ui.horizontal_wrapped(|ui| {
@@ -1308,7 +1324,10 @@ fn settings(ui: &mut egui::Ui, c: &mut Settings, cmds: &mut Vec<Command>) {
         if c.check_page {
             muted(ui, "Конечный HTTPS-адрес страницы без перенаправлений.");
         } else {
-            muted(ui, "HTTPS-проба 204. У стандартного адреса есть резервный.");
+            muted(
+                ui,
+                "Стандартная проверка использует Google. Запасные адреса — Cloudflare и Mozilla.",
+            );
         }
         ui.add(egui::TextEdit::singleline(&mut c.probe_url).desired_width(f32::INFINITY));
         ui.label(tr(

@@ -258,6 +258,13 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
         }
     }
     let mut previous_mode = state.lock().unwrap().config.mode;
+    let mut previous_probe = {
+        let s = state.lock().unwrap();
+        (
+            s.config.settings.probe_url.clone(),
+            s.config.settings.check_page,
+        )
+    };
     let mut active: Option<(Server, Core)> = None;
     let mut switching: Option<(Server, Connection)> = None;
     let mut round: Option<JoinHandle<()>> = None;
@@ -341,7 +348,50 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                 }
             }
             Some(Command::Save) => {
-                state.lock().unwrap().config.settings.normalize();
+                let probe = {
+                    let mut s = state.lock().unwrap();
+                    s.config.settings.normalize();
+                    (
+                        s.config.settings.probe_url.clone(),
+                        s.config.settings.check_page,
+                    )
+                };
+                if probe != previous_probe {
+                    previous_probe = probe;
+                    abort(&mut round);
+                    epoch += 1;
+                    if let Some((_, task)) = active_probe.take() {
+                        task.abort();
+                    }
+                    if let Some((_, task)) = switching.take() {
+                        task.abort();
+                    }
+                    let retry = {
+                        let mut s = state.lock().unwrap();
+                        let unverified = s.current.is_some_and(|id| {
+                            s.quality.get(&id).is_none_or(|q| q.current_ms.is_none())
+                        });
+                        s.quality.clear();
+                        s.probing = false;
+                        s.pending_checks.clear();
+                        if s.desired {
+                            s.status = "Проверяем новый HTTPS-адрес…".into();
+                        }
+                        unverified
+                    };
+                    if retry {
+                        close_route(&route_tx);
+                        if let Some((_, mut core)) = active.take() {
+                            core.stop().await;
+                        }
+                        let mut s = state.lock().unwrap();
+                        s.current = None;
+                        s.core = None;
+                    }
+                    manual_retry = None;
+                    next_check = Instant::now();
+                    next_active = Instant::now();
+                }
                 publish_rules(&state, &rules_tx);
                 save(&state, &dir);
             }
@@ -745,13 +795,18 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                 let faults = core.faults.clone();
                 let settings = cfg.settings.clone();
                 let limiter = limiter.clone();
+                let server = server.clone();
                 active_probe = Some((
                     server.id,
                     tokio::spawn(async move {
                         let _permit = limiter.acquire_owned().await.ok();
-                        health::observed_probe(&ep, &settings, faults)
-                            .await
-                            .map_err(|failure| failure.reason)
+                        match health::observed_probe(&ep, &settings, faults).await {
+                            Ok(ms) => Ok(ms),
+                            Err(failure) => {
+                                let peer = health::peer_diagnostic(&server).await;
+                                Err(format!("{peer}. {}", failure.reason))
+                            }
+                        }
                     }),
                 ));
             }

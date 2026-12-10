@@ -348,6 +348,18 @@ fn fault_label(line: &[u8]) -> Option<&'static str> {
         ("reality verification failed", REALITY_AUTH_ERROR),
         ("x509:", TLS_CERTIFICATE_ERROR),
         (
+            "found outer tls version",
+            "TLS до сервера: для Vision нужен TLS 1.3",
+        ),
+        (
+            "tls: handshake failure",
+            "TLS до сервера: рукопожатие отклонено",
+        ),
+        (
+            "tls: protocol version not supported",
+            "TLS до сервера: версия TLS отклонена",
+        ),
+        (
             "failed to decode response header",
             "VLESS: не получен корректный ответ сервера",
         ),

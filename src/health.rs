@@ -8,13 +8,33 @@ use crate::{
 use anyhow::{ensure, Result};
 use futures_util::{stream, StreamExt};
 use std::{
+    io::ErrorKind,
     sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, Semaphore};
 use uuid::Uuid;
 pub const DEFAULT_PROBE: &str = "https://www.gstatic.com/generate_204";
-const BACKUP_PROBE: &str = "https://cp.cloudflare.com/generate_204";
+const BACKUP_PROBES: [(&str, &str, ExpectedResponse); 2] = [
+    (
+        "Cloudflare",
+        "https://cp.cloudflare.com/generate_204",
+        ExpectedResponse::NoContent,
+    ),
+    (
+        "Mozilla",
+        "https://detectportal.firefox.com/success.txt",
+        ExpectedResponse::ExactBody(b"success\n"),
+    ),
+];
+
+#[derive(Clone, Copy)]
+enum ExpectedResponse {
+    NoContent,
+    Page,
+    ExactBody(&'static [u8]),
+}
+
 pub type Measurement = std::result::Result<f64, String>;
 pub type Sample = (Uuid, Measurement, u64);
 
@@ -51,11 +71,12 @@ pub async fn start_probed(
             }
         }
     }
-    if let Some(core) = unverified {
-        return Ok((core, Err(failures.join(" · "))));
-    }
     let peer = peer_diagnostic(server).await;
-    anyhow::bail!("{peer}. {}", failures.join(" · "))
+    let reason = format!("{peer}. {}", failures.join(" · "));
+    if let Some(core) = unverified {
+        return Ok((core, Err(reason)));
+    }
+    anyhow::bail!("{reason}")
 }
 
 pub async fn probe(ep: &Endpoint, s: &Settings) -> Result<f64> {
@@ -106,10 +127,30 @@ fn request_failure(err: &reqwest::Error) -> &'static str {
             return "не удалось проверить сертификат HTTPS-сайта";
         }
         if description.contains("socks connect error") {
-            return "не удалось установить соединение через локальный SOCKS5";
+            return "локальный SOCKS5 не открыл туннель к сайту";
         }
-        if description.contains("unexpected eof") || description.contains("connection reset") {
-            return "соединение закрыто до получения ответа HTTPS";
+        if description.contains("tls alert")
+            || description.contains("tls handshake")
+            || description.contains("received fatal alert")
+        {
+            return "TLS-рукопожатие с HTTPS-сайтом завершилось ошибкой";
+        }
+        if inner.downcast_ref::<std::io::Error>().is_some_and(|e| {
+            matches!(
+                e.kind(),
+                ErrorKind::UnexpectedEof
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::BrokenPipe
+            )
+        }) || inner
+            .downcast_ref::<hyper::Error>()
+            .is_some_and(hyper::Error::is_incomplete_message)
+            || description.contains("close_notify")
+            || description.contains("unexpected eof")
+            || description.contains("connection reset")
+        {
+            return "туннель закрылся до получения ответа HTTPS";
         }
         cause = inner.source();
     }
@@ -124,10 +165,14 @@ async fn probe_with_client(
     let url = https_url(&s.probe_url)?;
     let client = proxy_client(ep, s.timeout_secs, builder)?;
     if s.check_page {
-        return request(&client, url.as_str(), true).await;
+        return request(&client, url.as_str(), ExpectedResponse::Page).await;
     }
-    let backup = (url.as_str() == DEFAULT_PROBE).then_some(BACKUP_PROBE);
-    check_targets(&client, url.as_str(), backup).await
+    let backups = if url.as_str() == DEFAULT_PROBE {
+        BACKUP_PROBES.as_slice()
+    } else {
+        &[]
+    };
+    check_targets(&client, url.as_str(), backups).await
 }
 
 fn https_url(input: &str) -> Result<url::Url> {
@@ -188,17 +233,33 @@ pub async fn check_ip(endpoint: &Endpoint, settings: &Settings) -> Result<std::n
         .ok_or_else(|| anyhow::anyhow!("Сервис проверки не вернул IP"))
 }
 
-async fn check_targets(client: &reqwest::Client, url: &str, backup: Option<&str>) -> Result<f64> {
-    let first = request(client, url, false).await;
-    match (first, backup) {
-        (Err(first), Some(second)) => request(client, second, false)
-            .await
-            .map_err(|last| anyhow::anyhow!("Основная проверка: {first}. Резервная: {last}")),
-        (result, _) => result,
+async fn check_targets(
+    client: &reqwest::Client,
+    url: &str,
+    backups: &[(&str, &str, ExpectedResponse)],
+) -> Result<f64> {
+    let first = request(client, url, ExpectedResponse::NoContent).await;
+    let first_error = match first {
+        Err(error) if !backups.is_empty() => error,
+        result => return result,
+    };
+    let mut failures = vec![format!("Google: {first_error}")];
+    let mut requests = stream::FuturesUnordered::new();
+    for &(name, url, expected) in backups {
+        requests.push(async move { (name, request(client, url, expected).await) });
     }
+    while let Some((name, result)) = requests.next().await {
+        match result {
+            Ok(ms) => return Ok(ms),
+            Err(error) => failures.push(format!("{name}: {error}")),
+        }
+    }
+    anyhow::bail!("{}", failures.join(". "))
 }
 
-async fn request(client: &reqwest::Client, url: &str, check_page: bool) -> Result<f64> {
+async fn request(client: &reqwest::Client, url: &str, expected: ExpectedResponse) -> Result<f64> {
+    use reqwest::StatusCode;
+
     let started = Instant::now();
     let mut response = client
         .get(url)
@@ -206,24 +267,43 @@ async fn request(client: &reqwest::Client, url: &str, check_page: bool) -> Resul
         .await
         .map_err(|err| anyhow::anyhow!(request_failure(&err)))?;
     let status = response.status();
-    if check_page && status != reqwest::StatusCode::NO_CONTENT {
-        ensure!(status.is_success(), "сайт вернул HTTP {}", status.as_u16());
-        let chunk = response
-            .chunk()
-            .await
-            .map_err(|_| anyhow::anyhow!("не удалось прочитать ответ сайта"))?;
-        ensure!(chunk.is_some_and(|c| !c.is_empty()), "пустой ответ сайта");
-    } else {
-        ensure!(
-            status == reqwest::StatusCode::NO_CONTENT,
+    match expected {
+        ExpectedResponse::NoContent => ensure!(
+            status == StatusCode::NO_CONTENT,
             "получен HTTP {}, ожидался 204",
             status.as_u16()
-        );
+        ),
+        ExpectedResponse::Page if status == StatusCode::NO_CONTENT => {}
+        ExpectedResponse::Page => {
+            ensure!(status.is_success(), "сайт вернул HTTP {}", status.as_u16());
+            let chunk = response
+                .chunk()
+                .await
+                .map_err(|e| anyhow::anyhow!(request_failure(&e)))?;
+            ensure!(chunk.is_some_and(|c| !c.is_empty()), "пустой ответ сайта");
+        }
+        ExpectedResponse::ExactBody(mut remaining) => {
+            ensure!(
+                status == StatusCode::OK,
+                "сайт вернул HTTP {}",
+                status.as_u16()
+            );
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|e| anyhow::anyhow!(request_failure(&e)))?
+            {
+                remaining = remaining
+                    .strip_prefix(chunk.as_ref())
+                    .ok_or_else(|| anyhow::anyhow!("сайт вернул неожиданный ответ"))?;
+            }
+            ensure!(remaining.is_empty(), "сайт вернул неполный ответ");
+        }
     }
     Ok(started.elapsed().as_secs_f64() * 1000.0)
 }
 /// Only the configured VLESS peer is contacted here. The website is always probed over SOCKS.
-async fn peer_diagnostic(server: &Server) -> &'static str {
+pub(crate) async fn peer_diagnostic(server: &Server) -> &'static str {
     let addresses = match tokio::time::timeout(
         Duration::from_secs(3),
         tokio::net::lookup_host((server.host.as_str(), server.port)),
@@ -261,12 +341,14 @@ pub fn short_reason(reason: &str) -> &'static str {
         "Ошибка VLESS"
     } else if reason.contains("сертификат HTTPS-сайта") {
         "TLS сайта"
-    } else if reason.starts_with("TCP доступен") {
-        "TCP есть · HTTPS ×"
     } else if reason.starts_with("DNS сервера") {
         "Ошибка DNS"
     } else if reason.starts_with("TCP-порт") {
         "Нет TCP"
+    } else if reason.contains("локальный SOCKS5 не открыл туннель") {
+        "Отказ SOCKS5"
+    } else if reason.contains("туннель закрылся") {
+        "Туннель закрыт"
     } else if reason.starts_with("Таймаут") || reason.contains("время ожидания")
     {
         "Таймаут"
@@ -276,6 +358,8 @@ pub fn short_reason(reason: &str) -> &'static str {
         "Нужно другое ядро"
     } else if reason.contains("HTTP ") {
         "Ответ сайта"
+    } else if reason.starts_with("TCP доступен") {
+        "TCP есть · HTTPS ×"
     } else {
         "Сбой HTTPS"
     }
@@ -352,16 +436,29 @@ mod tests {
             probe_url: std::env::var("VLESS_TEST_TARGET").unwrap(),
             ..Settings::default()
         };
+        let target = url::Url::parse(&settings.probe_url).unwrap();
+        let unavailable = target.join("/unavailable").unwrap();
+        let success = target.join("/success.txt").unwrap();
         for var in ["VLESS_TEST_URI", "VLESS_TEST_VISION_URI"] {
             let server = crate::subscription::parse_link(&std::env::var(var).unwrap()).unwrap();
             let mut core = Core::start(&xray, &server).await.unwrap();
-            let trusted = reqwest::Client::builder()
-                .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap());
+            let trusted = || {
+                reqwest::Client::builder()
+                    .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
+            };
             let failed = probe(&core.endpoint, &settings).await.unwrap_err();
             assert!(failed.to_string().contains("сертификат"), "{failed}");
-            probe_with_client(&core.endpoint, &settings, trusted)
+            probe_with_client(&core.endpoint, &settings, trusted())
                 .await
                 .expect("production health path must receive 204 over authenticated SOCKS");
+            let client = proxy_client(&core.endpoint, settings.timeout_secs, trusted()).unwrap();
+            let backups = [
+                ("Cloudflare", unavailable.as_str(), BACKUP_PROBES[0].2),
+                ("Mozilla", success.as_str(), BACKUP_PROBES[1].2),
+            ];
+            check_targets(&client, unavailable.as_str(), &backups)
+                .await
+                .expect("the text backup must also go through authenticated SOCKS");
             assert_eq!(peer_diagnostic(&server).await, "TCP доступен");
             core.stop().await;
         }
@@ -372,14 +469,60 @@ mod tests {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let first = responder("403 Forbidden", "").await;
         let second = responder("204 No Content", "").await;
-        assert!(check_targets(&client, &first, Some(&second)).await.is_ok());
+        let backups = [("Cloudflare", second.as_str(), ExpectedResponse::NoContent)];
+        assert!(check_targets(&client, &first, &backups).await.is_ok());
         let custom = responder("200 OK", "").await;
-        let err = check_targets(&client, &custom, None).await.unwrap_err();
+        let err = check_targets(&client, &custom, &[]).await.unwrap_err();
         assert!(err.to_string().contains("200"));
         assert!(!err.to_string().contains(&custom));
         let page = responder("200 OK", "page content").await;
-        assert!(request(&client, &page, true).await.is_ok());
+        assert!(request(&client, &page, ExpectedResponse::Page)
+            .await
+            .is_ok());
         let empty = responder("200 OK", "").await;
-        assert!(request(&client, &empty, true).await.is_err());
+        assert!(request(&client, &empty, ExpectedResponse::Page)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn mozilla_backup_requires_the_expected_body() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for (page, accepted) in [("success\n", true), ("success\nredirect", false)] {
+            let google = responder("403 Forbidden", "").await;
+            let cloudflare = responder("502 Bad Gateway", "").await;
+            let mozilla = responder("200 OK", page).await;
+            let backups = [
+                ("Cloudflare", cloudflare.as_str(), BACKUP_PROBES[0].2),
+                ("Mozilla", mozilla.as_str(), BACKUP_PROBES[1].2),
+            ];
+            let result = check_targets(&client, &google, &backups).await;
+            assert_eq!(result.is_ok(), accepted);
+            if let Err(error) = result {
+                let message = error.to_string();
+                assert!(message.contains("Mozilla"));
+                assert!(!message.contains(&mozilla));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_closed_socket_has_a_reason_without_its_address() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut headers = [0; 1024];
+            assert!(stream.read(&mut headers).await.unwrap() > 0);
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let error = request(&client, &url, ExpectedResponse::NoContent)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "туннель закрылся до получения ответа HTTPS"
+        );
+        server.await.unwrap();
     }
 }
