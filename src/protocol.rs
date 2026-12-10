@@ -20,6 +20,9 @@ use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 pub const XRAY_VERSION: &str = "26.11.9";
 pub const SING_BOX_VERSION: &str = "1.14.8";
+pub(crate) const TLS_CERTIFICATE_ERROR: &str = "TLS до сервера: ошибка проверки сертификата";
+pub(crate) const REALITY_AUTH_ERROR: &str = "REALITY: сервер не подтвердил подлинность";
+pub(crate) const REALITY_FINGERPRINT_ERROR: &str = "REALITY: отпечаток TLS не принят";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum CoreChoice {
@@ -335,27 +338,15 @@ pub fn command(path: &Path) -> Command {
 fn fault_label(line: &[u8]) -> Option<&'static str> {
     let text = std::str::from_utf8(line).ok()?;
     const SIGNS: &[(&str, &str)] = &[
-        (
-            "REALITY: received real certificate",
-            "REALITY: сервер не подтвердил подлинность",
-        ),
-        (
-            "REALITY: processed invalid connection",
-            "REALITY: сервер не подтвердил подлинность",
-        ),
+        ("REALITY: received real certificate", REALITY_AUTH_ERROR),
+        ("REALITY: processed invalid connection", REALITY_AUTH_ERROR),
         (
             "REALITY: failed to get fingerprint",
-            "REALITY: отпечаток TLS не принят",
+            REALITY_FINGERPRINT_ERROR,
         ),
-        (
-            "REALITY verification failed",
-            "REALITY: сервер не подтвердил подлинность",
-        ),
-        (
-            "reality verification failed",
-            "REALITY: сервер не подтвердил подлинность",
-        ),
-        ("x509:", "TLS до сервера: ошибка проверки сертификата"),
+        ("REALITY verification failed", REALITY_AUTH_ERROR),
+        ("reality verification failed", REALITY_AUTH_ERROR),
+        ("x509:", TLS_CERTIFICATE_ERROR),
         (
             "failed to decode response header",
             "VLESS: не получен корректный ответ сервера",

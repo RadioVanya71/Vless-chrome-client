@@ -5,6 +5,7 @@ use vless_chrome_client::{
     protocol::Core,
     proxy::{self, Route},
     subscription::parse_link,
+    traffic::Traffic,
 };
 #[tokio::test]
 #[ignore = "requires local TLS/Xray peers: scripts/e2e.py"]
@@ -16,7 +17,7 @@ async fn reality_and_vision_through_gateway() {
     let port = l.local_addr().unwrap().port();
     let (tx, rx) = watch::channel(Route::default());
     let (stop, srx) = watch::channel(false);
-    let gateway = tokio::spawn(proxy::serve(l, rx, srx));
+    let gateway = tokio::spawn(proxy::serve(l, rx, srx, Traffic::default()));
     let client = reqwest::Client::builder()
         .no_proxy()
         .proxy(reqwest::Proxy::all(format!("socks5h://127.0.0.1:{port}")).unwrap())
@@ -89,6 +90,7 @@ async fn sing_box_reality_vision_via_http_connect() {
     let (tx, route) = watch::channel(Route::default());
     let (_rules, rules) = watch::channel(Arc::new(vec![]));
     let (stop, stop_rx) = watch::channel(false);
+    let traffic = Traffic::default();
     let gateway = tokio::spawn(http_proxy::serve(
         listener,
         Policy::Vpn,
@@ -98,6 +100,7 @@ async fn sing_box_reality_vision_via_http_connect() {
             stop: stop_rx,
             ports: Ports::default(),
             permits: Arc::new(Semaphore::new(8)),
+            traffic: traffic.clone(),
         },
     ));
     let client = reqwest::Client::builder()
@@ -121,6 +124,10 @@ async fn sing_box_reality_vision_via_http_connect() {
             generation: generation as u64 + 1,
         });
         assert_eq!(client.get(&target).send().await.unwrap().status(), 204);
+        let rates = traffic.sample(Duration::from_secs(1));
+        assert!(rates.vpn.upload > 0.0 && rates.vpn.download > 0.0);
+        assert_eq!(rates.direct.upload, 0.0);
+        assert_eq!(rates.direct.download, 0.0);
         core.stop().await;
         assert!(!core.alive());
         assert!(client.get(&target).send().await.is_err());
@@ -153,6 +160,12 @@ async fn sing_box_reality_vision_via_http_connect() {
 #[tokio::test]
 #[ignore = "requires local TLS peer: scripts/e2e.py"]
 async fn tls_verification_enforced() {
+    use vless_chrome_client::{
+        health,
+        model::Settings,
+        protocol::{CoreChoice, CorePaths},
+    };
+
     let path = PathBuf::from(std::env::var_os("XRAY_BINARY").unwrap());
     let s = parse_link(&std::env::var("VLESS_TEST_UNTRUSTED_URI").unwrap()).unwrap();
     let mut core = Core::start(&path, &s).await.unwrap();
@@ -180,9 +193,19 @@ async fn tls_verification_enforced() {
     );
     drop(reported);
     core.stop().await;
+    let mut paths = CorePaths::alongside_xray(path);
+    paths.verify().await;
+    let settings = Settings {
+        core: CoreChoice::Xray,
+        probe_url: std::env::var("VLESS_TEST_TARGET").unwrap(),
+        ..Settings::default()
+    };
+    let Err(error) = health::start_probed(&paths, &s, &settings, true).await else {
+        panic!("a verified TLS peer failure must prevent publishing a manual route");
+    };
+    assert!(error.to_string().contains("TLS до сервера"));
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires the local TLS Vision peer and its certificate from scripts/e2e.py"]
 async fn refreshed_subscription_recovers_tls_vision() {

@@ -9,6 +9,7 @@ use crate::{
     routing::Rule,
     selection,
     subscription::{self, ImportReport},
+    traffic::Traffic,
 };
 use std::{
     collections::HashSet,
@@ -59,6 +60,7 @@ async fn listeners(
     route: watch::Receiver<Route>,
     rules: watch::Receiver<Arc<Vec<Rule>>>,
     stop: watch::Receiver<bool>,
+    traffic: Traffic,
 ) -> anyhow::Result<JoinHandle<()>> {
     ports.validate()?;
     let socks = proxy::bind_port(ports.socks).await?;
@@ -76,10 +78,11 @@ async fn listeners(
         stop: stop.clone(),
         ports,
         permits: Arc::new(Semaphore::new(512)),
+        traffic: traffic.clone(),
     };
     Ok(tokio::spawn(async move {
         let mut tasks = JoinSet::new();
-        tasks.spawn(proxy::serve(socks, route, stop));
+        tasks.spawn(proxy::serve(socks, route, stop, traffic));
         for (listener, policy) in listeners {
             tasks.spawn(http_proxy::serve(listener, policy, gateway.clone()));
         }
@@ -225,7 +228,8 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
     let (route_tx, route_rx) = watch::channel(Route::default());
     let (rules_tx, rules_rx) = watch::channel(Arc::new(rules));
     let (stop_tx, stop_rx) = watch::channel(false);
-    let proxy_task = match listeners(ports, route_rx, rules_rx, stop_rx).await {
+    let traffic = Traffic::default();
+    let proxy_task = match listeners(ports, route_rx, rules_rx, stop_rx, traffic.clone()).await {
         Ok(task) => {
             let mut s = state.lock().unwrap();
             s.proxy_ready = true;
@@ -272,6 +276,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
     let (sample_tx, mut sample_rx) = mpsc::channel::<(u64, health::Sample)>(64);
     let mut epoch = 0u64;
     let mut ticker = tokio::time::interval(Duration::from_millis(200));
+    let mut last_traffic = Instant::now();
     loop {
         let cmd = tokio::select! {c=rx.recv()=>Some(c.unwrap_or(Command::Shutdown)),_=ticker.tick()=>None};
         match cmd {
@@ -423,6 +428,11 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
             }
             _ => {}
         }
+        let elapsed = last_traffic.elapsed();
+        if elapsed >= Duration::from_secs(1) {
+            state.lock().unwrap().traffic = traffic.sample(elapsed);
+            last_traffic += elapsed;
+        }
         if proxy_task.as_ref().is_some_and(JoinHandle::is_finished) {
             let mut s = state.lock().unwrap();
             s.status = "Локальный прокси остановился".into();
@@ -522,7 +532,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
             let mut s = state.lock().unwrap();
             s.current = None;
             s.core = None;
-            s.event("Текущий сервер исключён из разрешённого пула");
+            s.event("Активный профиль изменён или отключён");
             next_check = Instant::now();
         }
         if switching.as_ref().is_some_and(|(s, _)| {
@@ -634,7 +644,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                     q.failed_switches += 1;
                     q.record_probe(Err(reason.clone()), now, &cfg.settings);
                     q.cooldown_until = now + cfg.settings.cooldown_secs;
-                    s.status = "Не удалось подключиться; поиск доступного сервера".into();
+                    s.status = "Не удалось подключиться".into();
                     s.event(&format!("Ошибка подключения: {reason}"));
                     next_check = Instant::now();
                 }
@@ -721,8 +731,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                         state.lock().unwrap().status =
                             "Подключение и проверка доступа в интернет…".into();
                     } else {
-                        state.lock().unwrap().status =
-                            "Сервер в cooldown; трафик заблокирован".into();
+                        state.lock().unwrap().status = "Ожидание повторного подключения".into();
                     }
                 } else {
                     state.lock().unwrap().status =
@@ -742,7 +751,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                         let _permit = limiter.acquire_owned().await.ok();
                         health::observed_probe(&ep, &settings, faults)
                             .await
-                            .map_err(|e| e.to_string())
+                            .map_err(|failure| failure.reason)
                     }),
                 ));
             }
@@ -826,6 +835,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
     let mut s = state.lock().unwrap();
     s.proxy_ready = false;
     s.active_ports = None;
+    s.traffic = Default::default();
 }
 
 fn connection_status(failed: bool) -> &'static str {

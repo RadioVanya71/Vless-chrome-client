@@ -1,4 +1,5 @@
 //! Stable TCP-only SOCKS5 gateway. Never resolve destination DNS locally.
+use crate::traffic::{Counters, Metered, Traffic};
 use anyhow::{bail, ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -169,12 +170,13 @@ pub async fn connect(ep: &Endpoint, host: &str, port: u16) -> Result<TcpStream> 
     ensure!(response[1] == 0, "Refused");
     Ok(stream)
 }
-async fn connection(mut c: TcpStream, mut route: watch::Receiver<Route>) {
+async fn connection(mut c: TcpStream, mut route: watch::Receiver<Route>, counters: Arc<Counters>) {
     let initial = route.borrow_and_update().clone();
     let work = async {
-        let mut upstream =
+        let upstream =
             tokio::time::timeout(Duration::from_secs(10), negotiate(&mut c, initial.endpoint))
                 .await??;
+        let mut upstream = Metered::new(upstream, counters);
         tokio::io::copy_bidirectional(&mut c, &mut upstream).await?;
         Ok::<(), anyhow::Error>(())
     };
@@ -193,12 +195,29 @@ pub async fn serve(
     listener: TcpListener,
     route: watch::Receiver<Route>,
     mut stop: watch::Receiver<bool>,
+    traffic: Traffic,
 ) -> Result<()> {
     let permits = Arc::new(Semaphore::new(512));
     let mut tasks = JoinSet::new();
     loop {
-        tokio::select! {_=stop.changed()=>break,result=listener.accept()=>{let(s,peer)=result?;if !peer.ip().is_loopback(){continue;}
-        if let Ok(p)=permits.clone().try_acquire_owned(){let rx=route.clone();tasks.spawn(async move{let _permit=p;connection(s,rx).await;});}},_=tasks.join_next(),if !tasks.is_empty()=>{}}
+        tokio::select! {
+            _ = stop.changed() => break,
+            result = listener.accept() => {
+                let (stream, peer) = result?;
+                if !peer.ip().is_loopback() {
+                    continue;
+                }
+                if let Ok(permit) = permits.clone().try_acquire_owned() {
+                    let route = route.clone();
+                    let counters = traffic.vpn.clone();
+                    tasks.spawn(async move {
+                        let _permit = permit;
+                        connection(stream, route, counters).await;
+                    });
+                }
+            }
+            _ = tasks.join_next(), if !tasks.is_empty() => {},
+        }
     }
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}

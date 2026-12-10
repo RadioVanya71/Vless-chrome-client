@@ -1,6 +1,8 @@
 use crate::{
     model::{Server, Settings},
-    protocol::{Core, CorePaths},
+    protocol::{
+        Core, CorePaths, REALITY_AUTH_ERROR, REALITY_FINGERPRINT_ERROR, TLS_CERTIFICATE_ERROR,
+    },
     proxy::Endpoint,
 };
 use anyhow::{ensure, Result};
@@ -40,9 +42,8 @@ pub async fn start_probed(
                 return Ok((core, Ok(ms)));
             }
             Err(error) => {
-                let error = error.to_string();
-                failures.push(format!("{}: {error}", kind.label()));
-                if manual && unverified.is_none() {
+                failures.push(format!("{}: {}", kind.label(), error.reason));
+                if manual && unverified.is_none() && !error.peer_rejected && core.alive() {
                     unverified = Some(core);
                 } else {
                     core.stop().await;
@@ -61,21 +62,36 @@ pub async fn probe(ep: &Endpoint, s: &Settings) -> Result<f64> {
     probe_with_client(ep, s, reqwest::Client::builder()).await
 }
 
-pub async fn observed_probe(
+pub(crate) struct ProbeFailure {
+    pub reason: String,
+    peer_rejected: bool,
+}
+
+pub(crate) async fn observed_probe(
     ep: &Endpoint,
     settings: &Settings,
     mut faults: tokio::sync::watch::Receiver<Option<&'static str>>,
-) -> Result<f64> {
+) -> std::result::Result<f64, ProbeFailure> {
     faults.borrow_and_update();
-    let result = probe(ep, settings).await;
-    if let Err(err) = &result {
-        if faults.has_changed().unwrap_or(false) {
-            if let Some(label) = *faults.borrow() {
-                anyhow::bail!("{err}. Ядро во время проверки: {label}");
-            }
-        }
-    }
-    result
+    let error = match probe(ep, settings).await {
+        Ok(ms) => return Ok(ms),
+        Err(error) => error,
+    };
+    // The core can write its diagnosis just after closing the SOCKS connection.
+    let fault = match tokio::time::timeout(Duration::from_millis(150), faults.changed()).await {
+        Ok(Ok(())) => *faults.borrow(),
+        _ => None,
+    };
+    Err(ProbeFailure {
+        reason: fault.map_or_else(
+            || error.to_string(),
+            |label| format!("{error}. Ядро во время проверки: {label}"),
+        ),
+        peer_rejected: matches!(
+            fault,
+            Some(TLS_CERTIFICATE_ERROR | REALITY_AUTH_ERROR | REALITY_FINGERPRINT_ERROR)
+        ),
+    })
 }
 
 fn request_failure(err: &reqwest::Error) -> &'static str {

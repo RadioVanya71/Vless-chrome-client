@@ -856,6 +856,35 @@ fn same_subscription_server(previous: &Server, incoming: &Server) -> bool {
         && previous.sni == incoming.sni
 }
 
+fn same_server_after_uuid_rotation(previous: &Server, incoming: &Server) -> bool {
+    same_subscription_server(previous, incoming)
+        && (previous.same_endpoint(incoming)
+            || (previous.user != incoming.user
+                && previous.connection_differences(incoming) == ["UUID"]))
+}
+
+fn rotated_profile<'a>(
+    config: &'a Config,
+    source: Option<Uuid>,
+    profile: &Server,
+    incoming: &[Server],
+) -> Option<&'a Server> {
+    let source = Some(source?);
+    let mut previous = config
+        .servers
+        .iter()
+        .filter(|old| old.source == source && same_server_after_uuid_rotation(old, profile));
+    let old = previous.next()?;
+    if previous.next().is_some()
+        || incoming
+            .iter()
+            .any(|other| other.id != profile.id && same_server_after_uuid_rotation(old, other))
+    {
+        return None;
+    }
+    Some(old)
+}
+
 fn primary_replacement<'a>(
     config: &'a Config,
     source: Option<Uuid>,
@@ -890,23 +919,27 @@ pub fn merge_import(c: &mut Config, report: ImportReport, source: Option<Uuid>) 
     let replacement = primary_replacement(c, source, &report.servers);
     let mut refreshed_primary = None;
     let mut updated = vec![];
-    for mut s in report.servers {
+    for incoming in &report.servers {
+        let mut s = incoming.clone();
         let previous_primary = replacement.filter(|(id, _)| *id == s.id);
         s.source = source;
-        if let Some(old) = c
+        let exact = c
             .servers
             .iter()
-            .find(|old| old.source == source && old.same_endpoint(&s))
-        {
+            .find(|old| old.source == source && old.same_endpoint(&s));
+        if let Some(old) = exact {
             s.id = old.id;
+        }
+        let rotated = exact.or_else(|| rotated_profile(c, source, incoming, &report.servers));
+        if let Some(old) = rotated {
             s.auto = old.auto;
+        }
+        if let Some(old) = rotated.or(previous_primary.map(|(_, old)| old)) {
             s.custom_name = old.custom_name.clone();
             s.country = old.country.clone();
         }
-        if let Some((_, previous)) = previous_primary {
+        if previous_primary.is_some() {
             refreshed_primary = Some(s.id);
-            s.custom_name = previous.custom_name.clone();
-            s.country = previous.country.clone();
         }
         updated.push(s);
     }

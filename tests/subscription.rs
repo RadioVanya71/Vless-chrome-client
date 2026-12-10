@@ -145,6 +145,7 @@ fn mixed_refresh_removes_revoked_credentials_only_for_this_source() {
     merge(&mut c, parse(URI).unwrap(), source);
     let expired = c.servers[0].id;
     c.servers[0].auto = true;
+    c.servers[0].custom_name = Some("Мой сервер".into());
     merge(&mut c, parse(URI).unwrap(), None);
     let new = URI.replace("000000000001@", "000000000002@");
     let unsupported = URI.replace("type=tcp", "type=unknown");
@@ -155,7 +156,8 @@ fn mixed_refresh_removes_revoked_credentials_only_for_this_source() {
     let updated = c.servers.iter().find(|s| s.source == source).unwrap();
     assert_eq!(updated.user, parse_link(&new).unwrap().user);
     assert_eq!(c.primary, Some(updated.id));
-    assert!(!updated.auto);
+    assert!(updated.auto);
+    assert_eq!(updated.label(), "Мой сервер");
     assert_eq!(c.unavailable_profiles.len(), 1);
 }
 
@@ -164,6 +166,7 @@ fn refresh_does_not_select_an_ambiguous_replacement() {
     let source = Some(Uuid::new_v4());
     let mut config = Config::default();
     merge(&mut config, parse(URI).unwrap(), source);
+    config.servers[0].auto = true;
     let second = URI.replace("000000000001@", "000000000002@");
     let third = URI.replace("000000000001@", "000000000003@");
     merge(
@@ -173,6 +176,7 @@ fn refresh_does_not_select_an_ambiguous_replacement() {
     );
     assert_eq!(config.servers.len(), 2);
     assert!(config.primary.is_none());
+    assert!(config.servers.iter().all(|server| !server.auto));
 }
 
 #[test]

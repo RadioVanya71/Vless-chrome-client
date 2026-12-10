@@ -451,6 +451,7 @@ impl eframe::App for App {
 
         let mut cmds = vec![];
         self.navigation(ctx, &s);
+        traffic_bar(ctx, &s.traffic, s.config.settings.language);
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -556,6 +557,44 @@ fn ms(value: Option<f64>) -> String {
     value.map_or("—".into(), |v| format!("{v:.0} мс"))
 }
 
+fn traffic_bar(ctx: &egui::Context, rates: &crate::traffic::Rates, language: Language) {
+    egui::TopBottomPanel::bottom("traffic")
+        .frame(
+            egui::Frame::new()
+                .fill(tone(ctx, SURFACE))
+                .inner_margin(egui::Margin::symmetric(12, 6)),
+        )
+        .show(ctx, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for (label, rate) in [("Напрямую", rates.direct), ("Через VPN", rates.vpn)]
+                {
+                    let down = format_rate(rate.download, language);
+                    let up = format_rate(rate.upload, language);
+                    ui.label(
+                        RichText::new(format!("{}  ↓ {down}  ↑ {up}", tr(ctx, label))).size(12.0),
+                    )
+                    .on_hover_text(tr(ctx, "Трафик приложений через локальный прокси"));
+                }
+            });
+        });
+}
+
+fn format_rate(rate: f64, language: Language) -> String {
+    let units = match language {
+        Language::Russian => ["Б/с", "КиБ/с", "МиБ/с", "ГиБ/с"],
+        Language::English => ["B/s", "KiB/s", "MiB/s", "GiB/s"],
+    };
+    let mut value = rate;
+    for (index, unit) in units.into_iter().enumerate() {
+        if value < 1024.0 || index == units.len() - 1 {
+            let precision = usize::from(index > 0);
+            return format!("{value:.precision$} {unit}");
+        }
+        value /= 1024.0;
+    }
+    unreachable!()
+}
+
 fn age(timestamp: Option<u64>) -> String {
     let Some(elapsed) = timestamp.map(|t| model::now().saturating_sub(t)) else {
         return "—".into();
@@ -593,6 +632,13 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
         "Локальный прокси для выбранных браузеров и приложений",
     );
     let mut destination = None;
+    let selected = s
+        .current
+        .or(s.config.primary)
+        .and_then(|id| s.config.servers.iter().find(|server| server.id == id));
+    let subscription = selected.and_then(|server| server.source);
+    let selected_id = selected.map(|server| server.id);
+    let label = selected.map_or("Сервер не выбран", |server| server.label());
     card(ui, HERO, |ui| {
         let confirmed = s
             .current
@@ -613,11 +659,6 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
                     .size(15.0),
             );
         });
-        let label = s
-            .current
-            .or(s.config.primary)
-            .and_then(|id| s.config.servers.iter().find(|server| server.id == id))
-            .map_or("Сервер не выбран", |server| server.label());
         ui.label(RichText::new(tr(ui.ctx(), label)).size(28.0).strong());
         if s.config.servers.is_empty() {
             muted(
@@ -646,6 +687,17 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
             if ui.add_enabled(s.current.is_some(), chrome).clicked() {
                 cmds.push(Command::Chrome);
             }
+            if let Some(id) = subscription {
+                if ui
+                    .add_enabled(
+                        !s.importing,
+                        egui::Button::new(tr(ui.ctx(), "Обновить подписку")),
+                    )
+                    .clicked()
+                {
+                    cmds.push(Command::UpdateSubscriptions(Some(id)));
+                }
+            }
         });
         ui.add_space(6.0);
         let quality = s.current.and_then(|id| s.quality.get(&id));
@@ -655,8 +707,20 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
                 "Задержка",
                 ms(quality.and_then(|q| q.current_ms)),
             );
-            metric(&mut columns[1], "Подключён с", age(s.last_switch));
+            metric(
+                &mut columns[1],
+                "Подключён с",
+                age(s.last_switch.filter(|_| confirmed.is_some())),
+            );
         });
+        if s.desired {
+            if let Some(error) = selected_id
+                .and_then(|id| s.quality.get(&id))
+                .and_then(|q| q.last_error.as_deref())
+            {
+                ui.colored_label(tone(ui.ctx(), WARN), error);
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             muted(
                 ui,
@@ -687,6 +751,9 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
             }
         });
     });
+    if subscription.is_some() {
+        refresh_feedback(ui, s);
+    }
     card(ui, SURFACE, |ui| {
         ui.label(
             RichText::new(tr(ui.ctx(), "Режим работы"))
@@ -821,12 +888,14 @@ fn servers(
         &format!("Всего: {profile_count}   ·   В автопереключении: {opted_in}"),
     );
     let mut open_subscriptions = false;
+    let refresh_label = match s.config.subscriptions.len() {
+        0 => "Добавить подписку",
+        1 => "Обновить подписку",
+        _ => "Обновить подписки",
+    };
     ui.horizontal_wrapped(|ui| {
         if ui
-            .add_enabled(
-                !s.importing,
-                egui::Button::new(tr(ui.ctx(), "Обновить серверы")),
-            )
+            .add_enabled(!s.importing, egui::Button::new(tr(ui.ctx(), refresh_label)))
             .clicked()
         {
             if s.config.subscriptions.is_empty() {

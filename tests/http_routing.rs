@@ -8,6 +8,7 @@ use vless_chrome_client::{
     http_proxy::{self, Gateway, Policy},
     proxy::{Ports, Route},
     routing::{Action, Match, Rule},
+    traffic::Traffic,
 };
 
 #[tokio::test]
@@ -20,6 +21,7 @@ async fn selected_http_routes_direct_and_block_without_vpn_fallback() {
         Rule::new("blocked.invalid", Match::Exact, Action::Block).unwrap(),
     ]));
     let (stop, stop_rx) = watch::channel(false);
+    let traffic = Traffic::default();
     let gateway = tokio::spawn(http_proxy::serve(
         listener,
         Policy::Selected,
@@ -29,6 +31,7 @@ async fn selected_http_routes_direct_and_block_without_vpn_fallback() {
             stop: stop_rx,
             ports: Ports::default(),
             permits: Arc::new(Semaphore::new(8)),
+            traffic: traffic.clone(),
         },
     ));
     let source = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -98,6 +101,11 @@ async fn selected_http_routes_direct_and_block_without_vpn_fallback() {
             .status(),
         403
     );
+    let rates = traffic.sample(Duration::from_secs(1));
+    assert!(rates.direct.upload > 0.0);
+    assert!(rates.direct.download >= 6.0);
+    assert_eq!(rates.vpn.upload, 0.0);
+    assert_eq!(rates.vpn.download, 0.0);
     stop.send(true).unwrap();
     gateway.await.unwrap().unwrap();
 }

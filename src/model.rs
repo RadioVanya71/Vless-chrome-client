@@ -402,6 +402,7 @@ pub struct State {
     pub cores: [bool; 2],
     pub public_ip: Option<std::net::IpAddr>,
     pub checking_ip: bool,
+    pub traffic: crate::traffic::Rates,
 }
 impl State {
     pub fn new(config: Config) -> Self {
@@ -424,6 +425,7 @@ impl State {
             cores: [false; 2],
             public_ip: None,
             checking_ip: false,
+            traffic: Default::default(),
         }
     }
     pub fn event(&mut self, message: &str) {

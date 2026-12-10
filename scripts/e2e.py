@@ -4,6 +4,7 @@ import hashlib
 import http.server
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import socket
 import ssl
@@ -36,16 +37,52 @@ def free_port():
         s.bind(('127.0.0.1', 0))
         return s.getsockname()[1]
 
-def main(qq_peer=None):
+
+def openssl(*args):
+    subprocess.run(['openssl', *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def tls_peer_certificate(folder):
+    ca, ca_key = folder/'ca.pem', folder/'ca-key.pem'
+    key, request, cert = folder/'peer-key.pem', folder/'peer.csr', folder/'peer-cert.pem'
+    extensions = folder/'peer-extensions.txt'
+    extensions.write_text('basicConstraints=critical,CA:FALSE\n'
+                          'extendedKeyUsage=serverAuth\n'
+                          'subjectAltName=DNS:localhost,IP:127.0.0.1\n', encoding='ascii')
+    openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+            '-subj', '/CN=VLESS Vision test root', '-addext', 'basicConstraints=critical,CA:TRUE',
+            '-addext', 'keyUsage=critical,keyCertSign,cRLSign', '-keyout', str(ca_key), '-out', str(ca))
+    openssl('req', '-new', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=localhost',
+            '-keyout', str(key), '-out', str(request))
+    openssl('x509', '-req', '-in', str(request), '-CA', str(ca), '-CAkey', str(ca_key),
+            '-CAcreateserial', '-days', '1', '-extfile', str(extensions), '-out', str(cert))
+    return ca, cert, key
+
+
+@contextmanager
+def trust_test_ca(ca):
+    if os.name != 'nt':
+        yield {'SSL_CERT_FILE': str(ca)}
+        return
+    thumbprint = hashlib.sha1(ssl.PEM_cert_to_DER_cert(ca.read_text(encoding='ascii'))).hexdigest()
+    subprocess.run(['certutil', '-user', '-f', '-addstore', 'Root', str(ca)], check=True)
+    try:
+        yield {}
+    finally:
+        subprocess.run(['certutil', '-user', '-delstore', 'Root', thumbprint], check=True)
+
+
+def main(qq_peer=None, trust_windows_ca=False):
     root = Path(__file__).resolve().parents[1]
     xray = str(Path(os.environ['XRAY_BINARY']).resolve())
     with tempfile.TemporaryDirectory(prefix='vless-e2e-') as temp:
         folder = Path(temp)
         cert, key = folder/'cert.pem', folder/'key.pem'
-        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-                        '-subj', '/CN=localhost', '-addext', 'basicConstraints=critical,CA:FALSE',
-                        '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1', '-keyout', str(key),
-                        '-out', str(cert)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                '-subj', '/CN=localhost', '-addext', 'basicConstraints=critical,CA:FALSE',
+                '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1', '-keyout', str(key),
+                '-out', str(cert))
+        peer_ca, peer_cert, peer_key = tls_peer_certificate(folder)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_3
         context.load_cert_chain(cert, key)
@@ -70,7 +107,7 @@ def main(qq_peer=None):
             {'listen': '127.0.0.1', 'port': untrusted_port, 'protocol': 'vless',
              'settings': {'clients': [{'id': first}, {'id': vision, 'flow': 'xtls-rprx-vision'}], 'decryption': 'none'},
              'streamSettings': {'network': 'tcp', 'security': 'tls', 'tlsSettings': {'certificates': [
-                 {'certificateFile': str(cert), 'keyFile': str(key)}]}}}],
+                 {'certificateFile': str(peer_cert), 'keyFile': str(peer_key)}]}}}],
             'outbounds': [{'protocol': 'freedom', 'settings': {'domainStrategy': 'UseIP', 'finalRules': [
                 {'action': 'allow', 'network': 'tcp', 'ip': ['127.0.0.1/32'], 'port': f'{tls_port},{web.server_port}'}]}}]}
         if qq_peer is not None:
@@ -110,12 +147,13 @@ def main(qq_peer=None):
             if not env.get('SING_BOX_BINARY'):
                 tests += ['--skip', 'sing_box_reality_vision_via_http_connect']
             subprocess.run(tests, cwd=root, env=env, check=True)
-            if sys.platform.startswith('linux'):
-                tls_env = dict(env, SSL_CERT_FILE=str(cert),
-                               VLESS_TEST_TLS_VISION_URI=f'vless://{vision}@127.0.0.1:{untrusted_port}?type=tcp&security=tls&sni=localhost&flow=xtls-rprx-vision#TLS-Vision')
-                subprocess.run(['cargo', 'test', '--locked', '--test', 'e2e',
-                                'refreshed_subscription_recovers_tls_vision',
-                                '--', '--ignored', '--exact'], cwd=root, env=tls_env, check=True)
+            if sys.platform.startswith('linux') or trust_windows_ca:
+                with trust_test_ca(peer_ca) as trust:
+                    tls_env = dict(env, **trust,
+                                   VLESS_TEST_TLS_VISION_URI=f'vless://{vision}@127.0.0.1:{untrusted_port}?type=tcp&security=tls&sni=localhost&flow=xtls-rprx-vision#TLS-Vision')
+                    subprocess.run(['cargo', 'test', '--locked', '--test', 'e2e',
+                                    'refreshed_subscription_recovers_tls_vision',
+                                    '--', '--ignored', '--exact'], cwd=root, env=tls_env, check=True)
         finally:
             peer.terminate()
             try:
@@ -140,7 +178,7 @@ def fetch_qq_peer(folder):
     return str(binary)
 
 if __name__ == '__main__':
-    main()
+    main(trust_windows_ca='--trust-test-ca' in sys.argv)
     if '--test-qq-peer' in sys.argv:
         with tempfile.TemporaryDirectory(prefix='qq-peer-') as temp:
             main(fetch_qq_peer(temp))

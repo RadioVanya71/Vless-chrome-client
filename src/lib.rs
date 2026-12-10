@@ -11,4 +11,5 @@ pub mod proxy;
 pub mod routing;
 pub mod selection;
 pub mod subscription;
+pub mod traffic;
 pub mod ui;

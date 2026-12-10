@@ -4,14 +4,17 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::watch,
 };
-use vless_chrome_client::proxy::{self, Endpoint, Route};
+use vless_chrome_client::{
+    proxy::{self, Endpoint, Route},
+    traffic::Traffic,
+};
 #[tokio::test]
 async fn disconnected_rejects_connect() {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     let (_tx, rx) = watch::channel(Route::default());
     let (stop, srx) = watch::channel(false);
-    let task = tokio::spawn(proxy::serve(l, rx, srx));
+    let task = tokio::spawn(proxy::serve(l, rx, srx, Traffic::default()));
     let mut c = TcpStream::connect(addr).await.unwrap();
     c.write_all(&[5, 1, 0]).await.unwrap();
     let mut b = [0; 2];
@@ -32,7 +35,7 @@ async fn udp_rejected() {
     let addr = l.local_addr().unwrap();
     let (_tx, rx) = watch::channel(Route::default());
     let (stop, srx) = watch::channel(false);
-    let task = tokio::spawn(proxy::serve(l, rx, srx));
+    let task = tokio::spawn(proxy::serve(l, rx, srx, Traffic::default()));
     let mut c = TcpStream::connect(addr).await.unwrap();
     c.write_all(&[5, 1, 0]).await.unwrap();
     let mut b = [0; 2];
@@ -85,7 +88,8 @@ async fn remote_dns_preserved_and_switch_closes_stream() {
         generation: 1,
     });
     let (stop, srx) = watch::channel(false);
-    let task = tokio::spawn(proxy::serve(l, rx, srx));
+    let traffic = Traffic::default();
+    let task = tokio::spawn(proxy::serve(l, rx, srx, traffic.clone()));
     let mut c = TcpStream::connect(addr).await.unwrap();
     c.write_all(&[5, 1, 0]).await.unwrap();
     let mut r = [0; 2];
@@ -100,6 +104,14 @@ async fn remote_dns_preserved_and_switch_closes_stream() {
     assert_eq!(r[1], 0);
     c.write_u8(42).await.unwrap();
     assert_eq!(c.read_u8().await.unwrap(), 42);
+    let rates = traffic.sample(Duration::from_secs(2));
+    assert_eq!(rates.vpn.upload, 0.5);
+    assert_eq!(rates.vpn.download, 0.5);
+    assert_eq!(rates.direct.upload, 0.0);
+    assert_eq!(rates.direct.download, 0.0);
+    let idle = traffic.sample(Duration::from_secs(1));
+    assert_eq!(idle.vpn.upload, 0.0);
+    assert_eq!(idle.vpn.download, 0.0);
     tx.send_replace(Route {
         endpoint: None,
         generation: 2,

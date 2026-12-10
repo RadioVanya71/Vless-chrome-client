@@ -2,6 +2,7 @@
 use crate::{
     proxy::{self, Ports, Route},
     routing::{self, Action, Rule},
+    traffic::{Metered, Traffic},
 };
 use anyhow::{ensure, Result};
 use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full};
@@ -37,6 +38,7 @@ pub struct Gateway {
     pub stop: watch::Receiver<bool>,
     pub ports: Ports,
     pub permits: Arc<Semaphore>,
+    pub traffic: Traffic,
 }
 
 #[derive(Clone)]
@@ -178,6 +180,12 @@ async fn forward(
             Err(_) => return reply(StatusCode::GATEWAY_TIMEOUT),
         }
     };
+    let counters = match action {
+        Action::Vpn => gateway.traffic.vpn,
+        Action::Direct => gateway.traffic.direct,
+        Action::Block => unreachable!("BLOCK handled before connecting"),
+    };
+    let mut upstream = Metered::new(upstream, counters);
     if request.method() == Method::CONNECT {
         let upgraded = hyper::upgrade::on(request);
         tokio::spawn(async move {
@@ -185,10 +193,9 @@ async fn forward(
             let tunnel = async {
                 let upgraded = tokio::time::timeout(TIMEOUT, upgraded).await;
                 if let Ok(Ok(upgraded)) = upgraded {
-                    let _ = tokio::io::copy_bidirectional(&mut TokioIo::new(upgraded), &mut {
-                        upstream
-                    })
-                    .await;
+                    let _ =
+                        tokio::io::copy_bidirectional(&mut TokioIo::new(upgraded), &mut upstream)
+                            .await;
                 }
             };
             tokio::select! {
