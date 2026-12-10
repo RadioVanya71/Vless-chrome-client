@@ -182,6 +182,73 @@ async fn tls_verification_enforced() {
     core.stop().await;
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires the local TLS Vision peer and its certificate from scripts/e2e.py"]
+async fn refreshed_subscription_recovers_tls_vision() {
+    use uuid::Uuid;
+    use vless_chrome_client::{model::Config, protocol::CoreKind, subscription};
+
+    let ca = std::fs::read(std::env::var_os("VLESS_TEST_CA").unwrap()).unwrap();
+    let target = std::env::var("VLESS_TEST_TARGET").unwrap();
+    let fresh = std::env::var("VLESS_TEST_TLS_VISION_URI").unwrap();
+    let mut stale = parse_link(&fresh).unwrap();
+    stale.user = Uuid::new_v4();
+    let stale_id = stale.id;
+    let source = Some(Uuid::new_v4());
+    let client = |core: &Core| {
+        let endpoint = &core.endpoint;
+        let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{}", endpoint.port))
+            .unwrap()
+            .basic_auth(&endpoint.username, &endpoint.password);
+        reqwest::Client::builder()
+            .no_proxy()
+            .proxy(proxy)
+            .add_root_certificate(reqwest::Certificate::from_pem(&ca).unwrap())
+            .timeout(Duration::from_secs(8))
+            .build()
+            .unwrap()
+    };
+
+    for (kind, path_var) in [
+        (CoreKind::Xray, "XRAY_BINARY"),
+        (CoreKind::SingBox, "SING_BOX_BINARY"),
+    ] {
+        let Some(path) = std::env::var_os(path_var).map(PathBuf::from) else {
+            continue;
+        };
+        let mut config = Config::default();
+        subscription::merge(&mut config, vec![stale.clone()], source);
+        let mut core = Core::start_with(kind, &path, &config.servers[0])
+            .await
+            .unwrap();
+        assert!(client(&core).get(&target).send().await.is_err());
+        core.stop().await;
+
+        subscription::merge(&mut config, subscription::parse(&fresh).unwrap(), source);
+        let selected = config
+            .servers
+            .iter()
+            .find(|s| Some(s.id) == config.primary)
+            .unwrap();
+        assert_ne!(selected.id, stale_id);
+        let mut core = Core::start_with(kind, &path, selected).await.unwrap();
+        let response = client(&core)
+            .get(&target)
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "{} TLS Vision: {error}. {:?}",
+                    kind.label(),
+                    *core.faults.borrow()
+                )
+            });
+        assert_eq!(response.status(), 204);
+        core.stop().await;
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires scripts/e2e.py"]
 async fn manual_route_survives_an_untrusted_probe_site() {

@@ -68,7 +68,7 @@ def main(qq_peer=None):
                  'show': False, 'target': f'127.0.0.1:{tls_port}', 'serverNames': ['localhost'],
                  'privateKey': private, 'shortIds': ['abcd']}}},
             {'listen': '127.0.0.1', 'port': untrusted_port, 'protocol': 'vless',
-             'settings': {'clients': [{'id': first}], 'decryption': 'none'},
+             'settings': {'clients': [{'id': first}, {'id': vision, 'flow': 'xtls-rprx-vision'}], 'decryption': 'none'},
              'streamSettings': {'network': 'tcp', 'security': 'tls', 'tlsSettings': {'certificates': [
                  {'certificateFile': str(cert), 'keyFile': str(key)}]}}}],
             'outbounds': [{'protocol': 'freedom', 'settings': {'domainStrategy': 'UseIP', 'finalRules': [
@@ -105,10 +105,17 @@ def main(qq_peer=None):
                 return
             subprocess.run(['cargo', 'test', '--locked', '--lib', 'health::tests::production_probe_through_private_socks',
                             '--', '--ignored', '--exact'], cwd=root, env=env, check=True)
-            tests = ['cargo', 'test', '--locked', '--test', 'e2e', '--', '--ignored', '--test-threads=1']
+            tests = ['cargo', 'test', '--locked', '--test', 'e2e', '--', '--ignored', '--test-threads=1',
+                     '--skip', 'refreshed_subscription_recovers_tls_vision']
             if not env.get('SING_BOX_BINARY'):
                 tests += ['--skip', 'sing_box_reality_vision_via_http_connect']
             subprocess.run(tests, cwd=root, env=env, check=True)
+            if sys.platform.startswith('linux'):
+                tls_env = dict(env, SSL_CERT_FILE=str(cert),
+                               VLESS_TEST_TLS_VISION_URI=f'vless://{vision}@127.0.0.1:{untrusted_port}?type=tcp&security=tls&sni=localhost&flow=xtls-rprx-vision#TLS-Vision')
+                subprocess.run(['cargo', 'test', '--locked', '--test', 'e2e',
+                                'refreshed_subscription_recovers_tls_vision',
+                                '--', '--ignored', '--exact'], cwd=root, env=tls_env, check=True)
         finally:
             peer.terminate()
             try:

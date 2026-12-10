@@ -154,8 +154,25 @@ fn mixed_refresh_removes_revoked_credentials_only_for_this_source() {
     assert!(c.servers.iter().all(|s| s.id != expired));
     let updated = c.servers.iter().find(|s| s.source == source).unwrap();
     assert_eq!(updated.user, parse_link(&new).unwrap().user);
+    assert_eq!(c.primary, Some(updated.id));
     assert!(!updated.auto);
     assert_eq!(c.unavailable_profiles.len(), 1);
+}
+
+#[test]
+fn refresh_does_not_select_an_ambiguous_replacement() {
+    let source = Some(Uuid::new_v4());
+    let mut config = Config::default();
+    merge(&mut config, parse(URI).unwrap(), source);
+    let second = URI.replace("000000000001@", "000000000002@");
+    let third = URI.replace("000000000001@", "000000000003@");
+    merge(
+        &mut config,
+        parse(&format!("{second}\n{third}")).unwrap(),
+        source,
+    );
+    assert_eq!(config.servers.len(), 2);
+    assert!(config.primary.is_none());
 }
 
 #[test]

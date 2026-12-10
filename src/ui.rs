@@ -371,12 +371,12 @@ impl App {
             );
             if ui
                 .add_enabled(
-                    !busy && !self.awaiting_import && !s.config.subscriptions.is_empty(),
+                    !busy && !s.config.subscriptions.is_empty(),
                     egui::Button::new(tr(ui.ctx(), "Обновить все")),
                 )
                 .clicked()
             {
-                cmds.push(Command::UpdateSubscriptions);
+                cmds.push(Command::UpdateSubscriptions(None));
             }
         });
         if s.config.subscriptions.is_empty() {
@@ -397,9 +397,21 @@ impl App {
                         }
                         let updated = (sub.last_success > 0).then_some(sub.last_success);
                         muted(ui, format!("Обновлено {}", age(updated)));
+                        if ui
+                            .add_enabled(
+                                !busy,
+                                egui::Button::new(tr(ui.ctx(), "Обновить подписку")),
+                            )
+                            .clicked()
+                        {
+                            cmds.push(Command::UpdateSubscriptions(Some(sub.id)));
+                        }
                     });
                 });
             });
+        }
+        if !self.awaiting_import {
+            refresh_feedback(ui, s);
         }
     }
 }
@@ -764,6 +776,33 @@ fn row_label(ui: &mut egui::Ui, rect: egui::Rect, text: RichText) -> egui::Respo
     )
 }
 
+fn refresh_feedback(ui: &mut egui::Ui, state: &State) {
+    if state.importing {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            muted(ui, "Загружаем серверы из подписки…");
+        });
+    } else if let Some(result) = &state.refresh_feedback {
+        if result.updated > 0 {
+            ui.colored_label(
+                tone(ui.ctx(), if result.unavailable == 0 { GOOD } else { WARN }),
+                format!(
+                    "{} {} · {} {} · {} {}",
+                    tr(ui.ctx(), "Обновлено подписок"),
+                    result.updated,
+                    tr(ui.ctx(), "загружено профилей"),
+                    result.profiles,
+                    tr(ui.ctx(), "несовместимых"),
+                    result.unavailable
+                ),
+            );
+        }
+        for error in &result.errors {
+            ui.colored_label(tone(ui.ctx(), ERROR), error);
+        }
+    }
+}
+
 fn servers(
     ui: &mut egui::Ui,
     s: &mut State,
@@ -781,13 +820,21 @@ fn servers(
         "Серверы",
         &format!("Всего: {profile_count}   ·   В автопереключении: {opted_in}"),
     );
-    if profile_count == 0 {
-        return card(ui, SURFACE, |ui| {
-            muted(ui, "Список пуст.");
-            ui.add(action(ui, "Добавить сервер")).clicked()
-        });
-    }
+    let mut open_subscriptions = false;
     ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(
+                !s.importing,
+                egui::Button::new(tr(ui.ctx(), "Обновить серверы")),
+            )
+            .clicked()
+        {
+            if s.config.subscriptions.is_empty() {
+                open_subscriptions = true;
+            } else {
+                cmds.push(Command::UpdateSubscriptions(None));
+            }
+        }
         egui::ComboBox::from_id_salt("server-sort")
             .selected_text(tr(ui.ctx(), sort.label()))
             .show_ui(ui, |ui| {
@@ -796,7 +843,10 @@ fn servers(
                 }
             });
         if ui
-            .add_enabled(!s.probing, egui::Button::new(tr(ui.ctx(), "Проверить все")))
+            .add_enabled(
+                total > 0 && !s.probing,
+                egui::Button::new(tr(ui.ctx(), "Проверить все")),
+            )
             .clicked()
         {
             cmds.push(Command::CheckAll);
@@ -806,6 +856,19 @@ fn servers(
             muted(ui, format!("Осталось: {}", s.pending_checks.len()));
         }
     });
+    refresh_feedback(ui, s);
+    if s.config.subscriptions.is_empty() {
+        muted(
+            ui,
+            "Для обновления списка сохраните HTTPS-ссылку на подписку.",
+        );
+    }
+    if profile_count == 0 {
+        return card(ui, SURFACE, |ui| {
+            muted(ui, "Список пуст.");
+            ui.add(action(ui, "Добавить сервер")).clicked()
+        }) || open_subscriptions;
+    }
     let mut ids: Vec<usize> = (0..total).collect();
     ids.sort_by(|a, b| {
         let a = &s.config.servers[*a];
@@ -927,6 +990,16 @@ fn servers(
                         "{}:{}  ·  {} / {} {}",
                         server.host, server.port, server.transport, server.security, server.flow
                     ));
+                    if let Some(sub) = s
+                        .config
+                        .subscriptions
+                        .iter()
+                        .find(|sub| Some(sub.id) == server.source)
+                    {
+                        muted(ui, format!("{} «{}»", tr(ui.ctx(), "Подписка"), sub.name));
+                    } else {
+                        muted(ui, "Добавлен вручную");
+                    }
                     if active {
                         ui.colored_label(tone(ui.ctx(), GOOD), "Текущий сервер");
                     }
@@ -1004,7 +1077,7 @@ fn servers(
         cmds.push(Command::Save);
     }
     unavailable_profiles(ui, s, cmds);
-    false
+    open_subscriptions
 }
 
 fn unavailable_profiles(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) {

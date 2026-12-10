@@ -220,8 +220,10 @@ pub fn configuration(s: &Server, ep: &Endpoint) -> Value {
         } else {
             &s.fingerprint
         };
-        stream["tlsSettings"] =
-            json!({"serverName":s.sni,"allowInsecure":false,"fingerprint":fingerprint});
+        stream["tlsSettings"] = json!({
+            "serverName":s.sni, "allowInsecure":false, "useSystemCA":true,
+            "fingerprint":fingerprint
+        });
         if !s.alpn.is_empty() {
             stream["tlsSettings"]["alpn"] = json!(s.alpn);
         }

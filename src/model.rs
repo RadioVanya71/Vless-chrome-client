@@ -375,6 +375,14 @@ pub enum ImportFeedback {
     Failure(String),
 }
 
+#[derive(Default)]
+pub struct RefreshFeedback {
+    pub updated: usize,
+    pub profiles: usize,
+    pub unavailable: usize,
+    pub errors: Vec<String>,
+}
+
 pub struct State {
     pub config: Config,
     pub quality: HashMap<Uuid, Quality>,
@@ -387,6 +395,7 @@ pub struct State {
     pub pending_checks: std::collections::HashSet<Uuid>,
     pub importing: bool,
     pub import_feedback: Option<ImportFeedback>,
+    pub refresh_feedback: Option<RefreshFeedback>,
     pub proxy_ready: bool,
     pub active_ports: Option<crate::proxy::Ports>,
     pub core: Option<crate::protocol::CoreKind>,
@@ -408,6 +417,7 @@ impl State {
             pending_checks: Default::default(),
             importing: false,
             import_feedback: None,
+            refresh_feedback: None,
             proxy_ready: false,
             active_ports: None,
             core: None,

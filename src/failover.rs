@@ -2,7 +2,7 @@
 use crate::{
     chrome, config, health,
     http_proxy::{self, Gateway, Policy},
-    model::{self, ImportFeedback, Mode, Server, State, Subscription},
+    model::{self, ImportFeedback, Mode, RefreshFeedback, Server, State, Subscription},
     native,
     protocol::{Core, CoreKind, CorePaths},
     proxy::{self, Ports, Route},
@@ -11,6 +11,7 @@ use crate::{
     subscription::{self, ImportReport},
 };
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -27,14 +28,15 @@ pub enum Command {
     CheckAll,
     CheckIp,
     Import(String),
-    UpdateSubscriptions,
+    UpdateSubscriptions(Option<Uuid>),
     Save,
     Chrome,
     LaunchApp(Uuid),
     Native(native::Request, oneshot::Sender<native::Reply>),
     Shutdown,
 }
-type Import = JoinHandle<Vec<(Option<Subscription>, anyhow::Result<ImportReport>)>>;
+type ImportResult = (Option<Subscription>, anyhow::Result<ImportReport>);
+type Import = JoinHandle<Vec<ImportResult>>;
 type Connection = JoinHandle<anyhow::Result<(Core, health::Measurement)>>;
 fn event(s: &Shared, text: &str) {
     s.lock().unwrap().event(text);
@@ -107,15 +109,113 @@ fn abort<T>(job: &mut Option<JoinHandle<T>>) {
         j.abort();
     }
 }
-fn update(subs: Vec<Subscription>) -> Import {
-    tokio::spawn(async move {
+fn update(state: &Shared, subs: Vec<Subscription>) -> Option<Import> {
+    if subs.is_empty() {
+        return None;
+    }
+    {
+        let mut s = state.lock().unwrap();
+        s.importing = true;
+        s.refresh_feedback = None;
+    }
+    Some(tokio::spawn(async move {
         let mut out = vec![];
         for sub in subs {
             let result = subscription::download(&sub.url).await;
             out.push((Some(sub), result));
         }
         out
-    })
+    }))
+}
+
+/// Returns whether a refresh invalidated any profiles in the current probe round.
+fn apply_imports(state: &mut State, results: Vec<ImportResult>, manual: bool) -> bool {
+    let mut refresh = RefreshFeedback::default();
+    for (mut source, mut result) in results {
+        if let Some(sub) = &mut source {
+            if let Some(old) = state.config.subscriptions.iter().find(|x| x.url == sub.url) {
+                if state
+                    .config
+                    .servers
+                    .iter()
+                    .any(|v| v.source == Some(old.id))
+                {
+                    result = result.and_then(|report| {
+                        subscription::require_compatible(&report)?;
+                        Ok(report)
+                    });
+                }
+                sub.id = old.id;
+                sub.name.clone_from(&old.name);
+                sub.last_success = old.last_success;
+            }
+            sub.last_attempt = model::now();
+            if result.is_ok() {
+                sub.last_success = sub.last_attempt;
+            }
+        }
+        match result {
+            Ok(report) => {
+                let count = report.servers.len();
+                let unavailable = report.unavailable.len();
+                if manual {
+                    state.import_feedback = Some(ImportFeedback::Success { count, unavailable });
+                } else {
+                    refresh.updated += 1;
+                    refresh.profiles += count;
+                    refresh.unavailable += unavailable;
+                }
+                subscription::merge_import(
+                    &mut state.config,
+                    report,
+                    source.as_ref().map(|x| x.id),
+                );
+                state.event(&format!(
+                    "Список серверов обновлён · загружено {count} · несовместимых {unavailable}"
+                ));
+            }
+            Err(error) => {
+                let message = if manual {
+                    format!("Импорт не выполнен. {error:#}")
+                } else {
+                    let name = source.as_ref().map_or("Подписка", |sub| sub.name.as_str());
+                    format!("Не удалось обновить «{name}». {error:#}")
+                };
+                state.event(&message);
+                if manual {
+                    state.import_feedback = Some(ImportFeedback::Failure(message));
+                } else {
+                    refresh.errors.push(message);
+                }
+            }
+        }
+        if let Some(sub) = source {
+            if let Some(old) = state
+                .config
+                .subscriptions
+                .iter_mut()
+                .find(|x| x.id == sub.id)
+            {
+                *old = sub;
+            } else if sub.last_success > 0 {
+                state.config.subscriptions.push(sub);
+            }
+        }
+    }
+    if !manual {
+        state.refresh_feedback = Some(refresh);
+    }
+    state.importing = false;
+    let server_ids: HashSet<_> = state
+        .config
+        .servers
+        .iter()
+        .map(|server| server.id)
+        .collect();
+    state.quality.retain(|id, _| server_ids.contains(id));
+    let pending = state.pending_checks.len();
+    state.pending_checks.retain(|id| server_ids.contains(id));
+    pending != state.pending_checks.len()
 }
 pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, path: PathBuf) {
     let (ports, rules) = {
@@ -309,10 +409,17 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                     "Обновление подписок уже идёт. Повторите импорт после его завершения.".into(),
                 ));
             }
-            Some(Command::UpdateSubscriptions) if importer.is_none() => {
-                let subs = state.lock().unwrap().config.subscriptions.clone();
-                importer = Some(update(subs));
-                state.lock().unwrap().importing = true;
+            Some(Command::UpdateSubscriptions(id)) if importer.is_none() => {
+                let subs = state
+                    .lock()
+                    .unwrap()
+                    .config
+                    .subscriptions
+                    .iter()
+                    .filter(|sub| id.is_none_or(|id| id == sub.id))
+                    .cloned()
+                    .collect();
+                importer = update(&state, subs);
             }
             _ => {}
         }
@@ -325,73 +432,23 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
         if importer.as_ref().is_some_and(|j| j.is_finished()) {
             if let Ok(results) = importer.take().unwrap().await {
                 let mut s = state.lock().unwrap();
-                for (mut source, mut result) in results {
-                    if let Some(ref mut sub) = source {
-                        if let Some(old) = s.config.subscriptions.iter().find(|x| x.url == sub.url)
-                        {
-                            if result.as_ref().is_ok_and(|r| r.servers.is_empty())
-                                && s.config.servers.iter().any(|v| v.source == Some(old.id))
-                            {
-                                result = Err(anyhow::anyhow!(
-                                    "Нет совместимых серверов. Предыдущий список сохранён"
-                                ));
-                            }
-                            sub.id = old.id;
-                            sub.name = old.name.clone();
-                            sub.last_success = old.last_success;
-                        }
-                        sub.last_attempt = model::now();
-                        if result.is_ok() {
-                            sub.last_success = model::now();
-                        }
-                    }
-                    match result {
-                        Ok(report) => {
-                            let unavailable = report.unavailable.len();
-                            if manual_import {
-                                s.import_feedback = Some(ImportFeedback::Success {
-                                    count: report.servers.len(),
-                                    unavailable,
-                                });
-                            }
-                            subscription::merge_import(
-                                &mut s.config,
-                                report,
-                                source.as_ref().map(|x| x.id),
-                            );
-                            if unavailable == 0 {
-                                s.event("Список серверов обновлён");
-                            } else {
-                                s.event(&format!(
-                                    "Список обновлён. Недоступных профилей: {unavailable}"
-                                ));
-                            }
-                        }
-                        Err(err) => {
-                            let message = format!("Импорт не выполнен: {err:#}");
-                            if manual_import {
-                                s.import_feedback = Some(ImportFeedback::Failure(message.clone()));
-                            }
-                            s.event(&message);
-                        }
-                    }
-                    if let Some(sub) = source {
-                        if let Some(old) =
-                            s.config.subscriptions.iter_mut().find(|x| x.id == sub.id)
-                        {
-                            *old = sub;
-                        } else if sub.last_success > 0 {
-                            s.config.subscriptions.push(sub);
-                        }
-                    }
+                if apply_imports(&mut s, results, manual_import) {
+                    abort(&mut round);
+                    epoch += 1;
+                    s.probing = false;
+                    s.pending_checks.clear();
                 }
-                s.importing = false;
             } else {
                 let mut s = state.lock().unwrap();
                 s.importing = false;
-                let message = "Задача импорта завершилась с ошибкой";
+                let message = "Загрузка серверов завершилась с ошибкой";
                 if manual_import {
                     s.import_feedback = Some(ImportFeedback::Failure(message.into()));
+                } else {
+                    s.refresh_feedback = Some(RefreshFeedback {
+                        errors: vec![message.into()],
+                        ..RefreshFeedback::default()
+                    });
                 }
                 s.event(message);
             }
@@ -410,10 +467,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                     .cloned()
                     .collect::<Vec<_>>()
             };
-            if !due.is_empty() {
-                importer = Some(update(due));
-                state.lock().unwrap().importing = true;
-            }
+            importer = update(&state, due);
         }
         let cfg = state.lock().unwrap().config.clone();
         let core_ok = paths.ready(cfg.settings.core);
@@ -459,6 +513,9 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
             .is_some_and(|(s, _)| !allowed(s) || leaving_manual)
         {
             close_route(&route_tx);
+            if let Some((_, task)) = active_probe.take() {
+                task.abort();
+            }
             if let Some((_, mut c)) = active.take() {
                 c.stop().await;
             }
@@ -495,7 +552,11 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
             let failed = result.is_err();
             if active.as_ref().is_some_and(|(s, _)| s.id == id) {
                 let mut s = state.lock().unwrap();
-                s.status = connection_status(failed).into();
+                let status = connection_status(failed);
+                if s.status != status {
+                    s.status = status.into();
+                    s.event(status);
+                }
                 s.quality
                     .entry(id)
                     .or_default()
@@ -772,5 +833,79 @@ fn connection_status(failed: bool) -> &'static str {
         "Профиль включён · проверка HTTPS не пройдена"
     } else {
         "Подключено · HTTPS проверен"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Config;
+
+    #[test]
+    fn refresh_updates_selected_credentials_and_preserves_a_failed_source() {
+        let sub = |name: &str| Subscription {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            url: format!("https://example.test/{name}"),
+            last_attempt: 1,
+            last_success: 1,
+        };
+        let selected_source = sub("selected");
+        let failed_source = sub("other");
+        let profile =
+            "vless://00000000-0000-0000-0000-000000000001@example.test?security=tls#Server";
+        let mut config = Config::default();
+        subscription::merge(
+            &mut config,
+            subscription::parse(profile).unwrap(),
+            Some(selected_source.id),
+        );
+        subscription::merge(
+            &mut config,
+            subscription::parse(profile).unwrap(),
+            Some(failed_source.id),
+        );
+        config.subscriptions = vec![selected_source.clone(), failed_source.clone()];
+        let old_selected = config.primary.unwrap();
+        let old_other = config.servers[1].id;
+        let mut state = State::new(config);
+        state.importing = true;
+        state.pending_checks.insert(old_selected);
+        state.quality.entry(old_selected).or_default();
+        let new_profile = profile.replace("000000000001@", "000000000002@");
+        let old_probes_invalidated = apply_imports(
+            &mut state,
+            vec![
+                (
+                    Some(selected_source.clone()),
+                    subscription::parse_manual(&new_profile),
+                ),
+                (
+                    Some(failed_source.clone()),
+                    Err(anyhow::anyhow!("HTTP 503")),
+                ),
+            ],
+            false,
+        );
+        let selected = state
+            .config
+            .servers
+            .iter()
+            .find(|s| Some(s.id) == state.config.primary)
+            .expect("manual selection follows the refreshed credentials");
+        assert_eq!(selected.source, Some(selected_source.id));
+        assert_eq!(
+            selected.user,
+            subscription::parse_link(&new_profile).unwrap().user
+        );
+        assert!(old_probes_invalidated);
+        assert!(!state.quality.contains_key(&old_selected));
+        assert!(!state.importing);
+        assert!(state.config.servers.iter().any(|s| s.id == old_other));
+        assert_eq!(state.config.subscriptions[1].last_success, 1);
+        let feedback = state.refresh_feedback.unwrap();
+        assert_eq!((feedback.updated, feedback.profiles), (1, 1));
+        assert_eq!(feedback.errors.len(), 1);
+        assert!(feedback.errors[0].contains("HTTP 503"));
     }
 }

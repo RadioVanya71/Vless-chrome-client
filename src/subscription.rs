@@ -743,11 +743,19 @@ fn unavailable_profile(link: &str, index: usize, error: &anyhow::Error) -> Unava
 
 pub async fn download(address: &str) -> Result<ImportReport> {
     let report = download_manual(address).await?;
-    ensure!(
-        !report.servers.is_empty(),
-        "В ответе нет совместимых серверов. Предыдущий список сохранён"
-    );
+    require_compatible(&report)?;
     Ok(report)
+}
+
+pub(crate) fn require_compatible(report: &ImportReport) -> Result<()> {
+    if report.servers.is_empty() {
+        let detail = report
+            .unavailable
+            .first()
+            .map_or("", |profile| profile.reason.as_str());
+        bail!("В ответе нет совместимых серверов. Предыдущий список сохранён. {detail}");
+    }
+    Ok(())
 }
 
 pub async fn download_manual(address: &str) -> Result<ImportReport> {
@@ -757,9 +765,11 @@ pub async fn download_manual(address: &str) -> Result<ImportReport> {
         "Требуется HTTPS без userinfo"
     );
     let direct = subscription_client(true, 15)?;
-    let result = match direct.get(url.clone()).send().await {
+    let result = match subscription_request(&direct, url.clone()).send().await {
         Err(err) if err.is_connect() || err.is_timeout() => {
-            subscription_client(false, 10)?.get(url).send().await
+            subscription_request(&subscription_client(false, 10)?, url)
+                .send()
+                .await
         }
         result => result,
     };
@@ -773,7 +783,7 @@ pub async fn download_manual(address: &str) -> Result<ImportReport> {
     let status = response.status();
     ensure!(
         !status.is_redirection(),
-        "Ссылка перенаправляет на другой адрес (HTTP {}). Нужна прямая ссылка",
+        "Не удалось перейти по ссылке подписки (HTTP {}). Укажите конечную HTTPS-ссылку",
         status.as_u16()
     );
     ensure!(
@@ -801,9 +811,31 @@ pub async fn download_manual(address: &str) -> Result<ImportReport> {
     Ok(report)
 }
 
+fn subscription_request(client: &reqwest::Client, url: Url) -> reqwest::RequestBuilder {
+    client
+        .get(url)
+        .header(reqwest::header::CACHE_CONTROL, "no-cache")
+}
+
 fn subscription_client(direct: bool, timeout_secs: u64) -> Result<reqwest::Client> {
     let builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::custom(|redirect| {
+            let next = redirect.url();
+            if redirect.previous().len() <= 5
+                && next.scheme() == "https"
+                && next.username().is_empty()
+                && next.password().is_none()
+                && redirect
+                    .previous()
+                    .first()
+                    .is_some_and(|first| first.origin() == next.origin())
+            {
+                redirect.follow()
+            } else {
+                redirect.stop()
+            }
+        }))
         .timeout(Duration::from_secs(timeout_secs));
     let builder = if direct { builder.no_proxy() } else { builder };
     builder
@@ -815,10 +847,51 @@ pub fn merge(c: &mut Config, incoming: Vec<Server>, source: Option<Uuid>) {
     merge_import(c, incoming.into(), source);
 }
 
+fn same_subscription_server(previous: &Server, incoming: &Server) -> bool {
+    previous.name == incoming.name
+        && previous.host == incoming.host
+        && previous.port == incoming.port
+        && previous.transport == incoming.transport
+        && previous.security == incoming.security
+        && previous.sni == incoming.sni
+}
+
+fn primary_replacement<'a>(
+    config: &'a Config,
+    source: Option<Uuid>,
+    incoming: &[Server],
+) -> Option<(Uuid, &'a Server)> {
+    let source = Some(source?);
+    let previous = config
+        .servers
+        .iter()
+        .find(|server| Some(server.id) == config.primary && server.source == source)?;
+    if incoming.iter().any(|server| previous.same_endpoint(server))
+        || config.servers.iter().any(|server| {
+            server.source == source
+                && server.id != previous.id
+                && same_subscription_server(previous, server)
+        })
+    {
+        return None;
+    }
+    let mut candidates = incoming
+        .iter()
+        .filter(|server| same_subscription_server(previous, server));
+    let replacement = candidates.next()?;
+    candidates
+        .next()
+        .is_none()
+        .then_some((replacement.id, previous))
+}
+
 pub fn merge_import(c: &mut Config, report: ImportReport, source: Option<Uuid>) {
     let first_import = c.servers.is_empty() && c.primary.is_none();
+    let replacement = primary_replacement(c, source, &report.servers);
+    let mut refreshed_primary = None;
     let mut updated = vec![];
     for mut s in report.servers {
+        let previous_primary = replacement.filter(|(id, _)| *id == s.id);
         s.source = source;
         if let Some(old) = c
             .servers
@@ -829,6 +902,11 @@ pub fn merge_import(c: &mut Config, report: ImportReport, source: Option<Uuid>) 
             s.auto = old.auto;
             s.custom_name = old.custom_name.clone();
             s.country = old.country.clone();
+        }
+        if let Some((_, previous)) = previous_primary {
+            refreshed_primary = Some(s.id);
+            s.custom_name = previous.custom_name.clone();
+            s.country = previous.country.clone();
         }
         updated.push(s);
     }
@@ -851,7 +929,9 @@ pub fn merge_import(c: &mut Config, report: ImportReport, source: Option<Uuid>) 
             c.servers.push(s);
         }
     }
-    if !c.servers.iter().any(|s| Some(s.id) == c.primary) {
+    if let Some(id) = refreshed_primary {
+        c.primary = Some(id);
+    } else if !c.servers.iter().any(|s| Some(s.id) == c.primary) {
         c.primary = None;
     }
     if first_import {

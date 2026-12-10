@@ -41,7 +41,7 @@ fn start() -> anyhow::Result<()> {
     ));
     let app_tx = tx.clone();
     let result = eframe::run_native(
-        "VLESS Chrome Client",
+        concat!("VLESS Chrome Client ", env!("CARGO_PKG_VERSION")),
         eframe::NativeOptions {
             viewport: eframe::egui::ViewportBuilder::default()
                 .with_inner_size([1020.0, 760.0])
