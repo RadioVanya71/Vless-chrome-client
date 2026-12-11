@@ -65,9 +65,11 @@ async fn subscription_to_browser_without_external_proxy() {
     let (uri, settings, path) = fixture();
     let browser_ca = std::fs::read(std::env::var_os("VLESS_BROWSER_CA").unwrap()).unwrap();
     let subscription = STANDARD.encode(uri.replace("@127.0.0.1:", "@localhost:"));
-    for (choice, kind) in [
-        (CoreChoice::SingBox, CoreKind::SingBox),
-        (CoreChoice::Xray, CoreKind::Xray),
+    for (choice, kind, recover) in [
+        (CoreChoice::SingBox, CoreKind::SingBox, false),
+        (CoreChoice::Xray, CoreKind::Xray, false),
+        (CoreChoice::SingBox, CoreKind::SingBox, true),
+        (CoreChoice::Xray, CoreKind::Xray, true),
     ] {
         if kind == CoreKind::SingBox && std::env::var_os("SING_BOX_BINARY").is_none() {
             continue;
@@ -80,31 +82,66 @@ async fn subscription_to_browser_without_external_proxy() {
             ..Config::default()
         };
         let report = subscription::parse_manual(&subscription).unwrap();
-        subscription::merge_import(&mut config, report, Some(Uuid::new_v4()));
+        let source = Uuid::new_v4();
+        subscription::merge_import(&mut config, report, Some(source));
         let id = config.primary.unwrap();
+        let expected = config.servers[0].clone();
+        if recover {
+            config.servers[0].name = "Test-DE".into();
+            config.servers[0].user = Uuid::new_v4();
+            config.subscriptions.push(crate::model::Subscription {
+                id: source,
+                name: "test".into(),
+                url: settings.probe_url.replace("generate_204", "provider"),
+                last_attempt: crate::model::now(),
+                last_success: 0,
+            });
+        }
+        let dir = std::env::temp_dir().join(format!("vless-{id}"));
+        std::fs::create_dir(&dir).unwrap();
         let state = Arc::new(Mutex::new(State::new(config)));
         let (tx, rx) = mpsc::channel(8);
         let (opened, mut launches) = mpsc::unbounded_channel();
         let worker = tokio::spawn(failover::run_with_browser(
             state.clone(),
             rx,
-            std::env::temp_dir(),
+            dir.clone(),
             path.clone(),
             move |_, _, ports| {
                 opened.send(ports).unwrap();
                 Ok(())
             },
         ));
-        tx.send(Command::ConnectBrowser).await.unwrap();
+        tx.send(if recover {
+            Command::ConnectCompatible(id)
+        } else {
+            Command::ConnectBrowser
+        })
+        .await
+        .unwrap();
         let ports = tokio::time::timeout(Duration::from_secs(30), launches.recv())
             .await
             .expect("browser launch after HTTPS")
             .unwrap();
         {
             let active = state.lock().unwrap();
-            assert_eq!(active.current, Some(id));
+            let verified = active.current.unwrap();
+            assert_eq!(active.config.primary, Some(verified));
+            if recover {
+                assert_ne!(verified, id);
+                assert_eq!(active.config.servers.len(), 2);
+                assert_eq!(active.config.servers[0].source, Some(source));
+                assert_ne!(active.config.servers[0].user, expected.user);
+                let copy = &active.config.servers[1];
+                assert_eq!(copy.source, None);
+                assert!(expected.same_endpoint(copy));
+                #[cfg(windows)]
+                assert_eq!(crate::config::load(&dir).unwrap().primary, Some(verified));
+            } else {
+                assert_eq!(verified, id);
+            }
             assert_eq!(active.core, Some(kind));
-            assert!(active.quality[&id].current_ms.is_some());
+            assert!(active.quality[&verified].current_ms.is_some());
         }
         let client = reqwest::Client::builder()
             .no_proxy()
@@ -127,7 +164,11 @@ async fn subscription_to_browser_without_external_proxy() {
         let remote_name = std::env::var("VLESS_BROWSER_TARGET").unwrap();
         assert_eq!(client.get(&remote_name).send().await.unwrap().status(), 200);
         #[cfg(windows)]
-        crate::browser_fixture::verify_chrome_route(&format!("standalone-{}", kind.label())).await;
+        crate::browser_fixture::verify_chrome_route(&format!(
+            "standalone-{}-{recover}",
+            kind.label()
+        ))
+        .await;
         tx.send(Command::Disconnect).await.unwrap();
         tokio::time::timeout(Duration::from_secs(8), async {
             while state.lock().unwrap().desired {
@@ -140,5 +181,38 @@ async fn subscription_to_browser_without_external_proxy() {
         assert!(launches.try_recv().is_err());
         tx.send(Command::Shutdown).await.unwrap();
         worker.await.unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[test]
+fn peer_timeout_precedes_local_socks_error() {
+    assert_eq!(
+        short_reason("Таймаут TCP. sing-box: Google: SOCKS5: ошибка на стороне прокси"),
+        "Таймаут TCP до VPN-сервера"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/e2e.py"]
+async fn chrome_retry_recovers_qq_rejection_without_editing_the_original() {
+    let (uri, mut settings, path) = fixture();
+    settings.core = CoreChoice::Xray;
+    let mut paths = CorePaths::alongside_xray(path);
+    paths.verify().await;
+    let original = subscription::parse_link(&uri.replace("fp=firefox", "fp=qq")).unwrap();
+    assert!(start_probed(&paths, &original, &settings, false)
+        .await
+        .is_err());
+    let (mut verified, _, copy) = compatibility::connect(&paths, &original, &settings, None)
+        .await
+        .unwrap();
+    let copy = copy.unwrap();
+    assert_eq!(original.fingerprint, "qq");
+    assert_eq!(copy.fingerprint, "chrome");
+    assert_ne!(copy.id, original.id);
+    assert_eq!(copy.connection_differences(&original), ["отпечаток TLS"]);
+    assert!(copy.source.is_none() && !copy.auto);
+    probe(&verified.endpoint, &settings).await.unwrap();
+    verified.stop().await;
 }

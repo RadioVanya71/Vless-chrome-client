@@ -19,7 +19,17 @@ import zipfile
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path == '/browser-check':
+        if self.path == '/provider':
+            if 'Prefer ClashMeta Format' not in self.headers.get('User-Agent', ''):
+                self.send_error(406)
+                return
+            body = self.server.profile
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/yaml')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == '/browser-check':
             body = b'<html><body>vless-browser-route-verified</body></html>'
             self.send_response(200)
             self.send_header('Content-Type', 'text/html')
@@ -115,6 +125,21 @@ def main(qq_peer=None, trust_windows_ca=False):
         private = values['PrivateKey']
         proxy_port, untrusted_port = free_port(), free_port()
         first, vision = str(uuid.uuid4()), str(uuid.uuid4())
+        server.profile = f"""proxies:
+  - name: Test-DE
+    type: vless
+    server: localhost
+    port: {proxy_port}
+    uuid: {vision}
+    network: tcp
+    tls: true
+    flow: xtls-rprx-vision
+    servername: localhost
+    client-fingerprint: firefox
+    reality-opts:
+      public-key: {public}
+      short-id: abcd
+""".encode()
         config = {'dns': {'hosts': {'browser.vless.test': '127.0.0.1'}}, 'log': {'loglevel': 'none'}, 'inbounds': [
             {'listen': '127.0.0.1', 'port': proxy_port, 'protocol': 'vless',
              'settings': {'clients': [{'id': first}, {'id': vision, 'flow': 'xtls-rprx-vision'}], 'decryption': 'none'},

@@ -26,6 +26,7 @@ pub type Shared = Arc<Mutex<State>>;
 pub enum Command {
     Connect,
     ConnectBrowser,
+    ConnectCompatible(Uuid),
     Disconnect,
     CheckAll,
     CompareLocal(u16),
@@ -40,7 +41,7 @@ pub enum Command {
 }
 type ImportResult = (Option<Subscription>, anyhow::Result<ImportReport>);
 type Import = JoinHandle<Vec<ImportResult>>;
-type Connection = JoinHandle<anyhow::Result<(Core, f64)>>;
+type Connection = JoinHandle<anyhow::Result<(Core, f64, Option<Server>)>>;
 fn event(s: &Shared, text: &str) {
     s.lock().unwrap().event(text);
 }
@@ -299,16 +300,35 @@ pub(crate) async fn run_with_browser(
     let mut last_traffic = Instant::now();
     loop {
         let cmd = tokio::select! {c=rx.recv()=>Some(c.unwrap_or(Command::Shutdown)),_=ticker.tick()=>None};
+        let mut compatibility = None;
         match cmd {
             Some(Command::Shutdown) => break,
-            Some(connect @ (Command::Connect | Command::ConnectBrowser)) => {
+            Some(
+                connect @ (Command::Connect
+                | Command::ConnectBrowser
+                | Command::ConnectCompatible(_)),
+            ) => {
                 manual_retry = None;
                 let mut s = state.lock().unwrap();
+                if let Command::ConnectCompatible(id) = connect {
+                    if s.desired
+                        || s.current.is_some()
+                        || s.importing
+                        || switching.is_some()
+                        || s.config.mode != Mode::Manual
+                        || s.config.primary != Some(id)
+                    {
+                        continue;
+                    }
+                    compatibility = Some(id);
+                }
                 if !s.proxy_ready {
                     s.event("Проверьте порты прокси и перезапустите клиент");
                 } else if paths.ready(s.config.settings.core) {
-                    open_browser = matches!(connect, Command::ConnectBrowser)
-                        || s.config.settings.launch_chrome;
+                    open_browser = matches!(
+                        connect,
+                        Command::ConnectBrowser | Command::ConnectCompatible(_)
+                    ) || s.config.settings.launch_chrome;
                     s.desired = true;
                     s.status = "Проверка подключения…".into();
                     next_check = Instant::now();
@@ -721,10 +741,35 @@ pub(crate) async fn run_with_browser(
             limiter = Arc::new(Semaphore::new(limit));
         }
         if switching.as_ref().is_some_and(|(_, j)| j.is_finished()) {
-            let (server, j) = switching.take().unwrap();
+            let (mut server, j) = switching.take().unwrap();
             match j.await {
-                Ok(Ok((core, measurement))) => {
+                Ok(Ok((core, measurement, variant))) => {
                     manual_retry = None;
+                    let new_selection = variant.is_some();
+                    if let Some(verified) = variant {
+                        let mut s = state.lock().unwrap();
+                        if !s.desired
+                            || s.config.mode != Mode::Manual
+                            || s.config.primary != Some(server.id)
+                            || !s
+                                .config
+                                .servers
+                                .iter()
+                                .any(|old| old.id == server.id && old.same_endpoint(&server))
+                        {
+                            open_browser = false;
+                            continue;
+                        }
+                        subscription::select_local_profile(&mut s.config, verified);
+                        server = s
+                            .config
+                            .servers
+                            .iter()
+                            .find(|p| Some(p.id) == s.config.primary)
+                            .expect("local profile selected above")
+                            .clone();
+                        s.event("Проверенный вариант выбран отдельно. Исходный профиль сохранён.");
+                    }
                     let generation = route_tx.borrow().generation + 1;
                     route_tx.send_replace(Route {
                         endpoint: Some(core.endpoint.clone()),
@@ -744,6 +789,9 @@ pub(crate) async fn run_with_browser(
                         s.event(connection_status(false));
                     }
                     active = Some((server, core));
+                    if new_selection {
+                        save(&state, &dir);
+                    }
                     next_active = Instant::now() + Duration::from_secs(cfg.settings.interval_secs);
                     if let Some((_, j)) = active_probe.take() {
                         j.abort();
@@ -752,6 +800,10 @@ pub(crate) async fn run_with_browser(
                         && launch_browser(&cfg.settings, &dir, ports).is_err()
                     {
                         event(&state, "Не удалось открыть браузер автоматически");
+                    }
+                    // The configuration snapshot above still references the original profile.
+                    if new_selection {
+                        continue;
                     }
                 }
                 failed => {
@@ -844,16 +896,40 @@ pub(crate) async fn run_with_browser(
                         let settings = cfg.settings.clone();
                         let manual = cfg.mode == Mode::Manual;
                         let target = server.clone();
+                        let compatible = manual && compatibility == Some(server.id);
+                        let address = if compatible {
+                            cfg.subscriptions
+                                .iter()
+                                .find(|sub| Some(sub.id) == server.source)
+                                .map(|sub| sub.url.clone())
+                        } else {
+                            None
+                        };
                         let limiter = limiter.clone();
                         switching = Some((
                             server,
                             tokio::spawn(async move {
                                 let _permit = limiter.acquire_owned().await?;
-                                health::start_probed(&paths, &target, &settings, manual).await
+                                if compatible {
+                                    return health::compatibility::connect(
+                                        &paths,
+                                        &target,
+                                        &settings,
+                                        address.as_deref(),
+                                    )
+                                    .await;
+                                }
+                                health::start_probed(&paths, &target, &settings, manual)
+                                    .await
+                                    .map(|(core, ms)| (core, ms, None))
                             }),
                         ));
-                        state.lock().unwrap().status =
-                            "Подключение и проверка доступа в интернет…".into();
+                        state.lock().unwrap().status = if compatible {
+                            "Проверка вариантов подключения…"
+                        } else {
+                            "Подключение и проверка доступа в интернет…"
+                        }
+                        .into();
                     } else {
                         state.lock().unwrap().status = "Ожидание повторного подключения".into();
                     }

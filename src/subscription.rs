@@ -821,15 +821,31 @@ pub(crate) fn require_compatible(report: &ImportReport) -> Result<()> {
 }
 
 pub async fn download_manual(address: &str) -> Result<ImportReport> {
+    download_profiles(address, None).await
+}
+
+// Explicit compatibility check only. No device ID, alternate provider, or
+// query parameter added to the user's subscription URL.
+pub(crate) async fn download_meta(
+    address: &str,
+    settings: &crate::model::Settings,
+) -> Result<ImportReport> {
+    download_profiles(address, Some(settings)).await
+}
+
+async fn download_profiles(
+    address: &str,
+    meta: Option<&crate::model::Settings>,
+) -> Result<ImportReport> {
     let url = Url::parse(address).map_err(|_| anyhow::anyhow!("Неверный адрес подписки"))?;
     ensure!(
         url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
         "Требуется HTTPS без userinfo"
     );
-    let direct = subscription_client(true, 15)?;
+    let direct = subscription_client(true, 15, meta)?;
     let result = match subscription_request(&direct, url.clone()).send().await {
-        Err(err) if err.is_connect() || err.is_timeout() => {
-            subscription_request(&subscription_client(false, 10)?, url)
+        Err(err) if meta.is_none() && (err.is_connect() || err.is_timeout()) => {
+            subscription_request(&subscription_client(false, 10, None)?, url)
                 .send()
                 .await
         }
@@ -879,7 +895,11 @@ fn subscription_request(client: &reqwest::Client, url: Url) -> reqwest::RequestB
         .header(reqwest::header::CACHE_CONTROL, "no-cache")
 }
 
-fn subscription_client(direct: bool, timeout_secs: u64) -> Result<reqwest::Client> {
+fn subscription_client(
+    direct: bool,
+    timeout_secs: u64,
+    meta: Option<&crate::model::Settings>,
+) -> Result<reqwest::Client> {
     let builder = reqwest::Client::builder()
         .referer(false)
         .redirect(reqwest::redirect::Policy::custom(|redirect| {
@@ -900,6 +920,20 @@ fn subscription_client(direct: bool, timeout_secs: u64) -> Result<reqwest::Clien
         }))
         .timeout(Duration::from_secs(timeout_secs));
     let builder = if direct { builder.no_proxy() } else { builder };
+    let builder = if meta.is_some() {
+        builder.user_agent(concat!(
+            "Clash.Meta-compatible VLESS-Chrome-Client/",
+            env!("CARGO_PKG_VERSION"),
+            " (Windows; Prefer ClashMeta Format)"
+        ))
+    } else {
+        builder
+    };
+    #[cfg(test)]
+    let builder = match meta.and_then(|s| s.test_ca.clone()) {
+        Some(ca) => builder.add_root_certificate(ca),
+        None => builder,
+    };
     builder
         .build()
         .map_err(|_| anyhow::anyhow!("Не удалось подготовить загрузку подписки"))

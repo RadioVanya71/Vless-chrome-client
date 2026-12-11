@@ -769,6 +769,31 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
                 }
             }
         });
+        if !s.desired
+            && s.current.is_none()
+            && s.config.mode == Mode::Manual
+            && setup_action(s).is_none()
+        {
+            if let Some(server) =
+                selected.filter(|p| p.source.is_some() || p.fingerprint != "chrome")
+            {
+                ui.add_space(4.0);
+                if ui
+                    .add_enabled(
+                        s.proxy_ready && !s.importing,
+                        egui::Button::new(tr(ui.ctx(), "Подобрать подключение и открыть браузер")),
+                    )
+                    .clicked()
+                {
+                    cmds.push(Command::ConnectCompatible(server.id));
+                }
+                muted(ui, match (server.source.is_some(),server.fingerprint=="chrome") {
+                    (true,false) => "Для этого сервера проверим формат Clash.Meta у провайдера и при необходимости отпечаток TLS Chrome. Рабочий вариант сохраним отдельно.",
+                    (true,true) => "Запросим у провайдера формат Clash.Meta для этого сервера. Рабочий вариант сохраним отдельно.",
+                    _ => "Проверим этот сервер с отпечатком TLS Chrome. Рабочий вариант сохраним отдельно.",
+                });
+            }
+        }
         ui.add_space(6.0);
         let quality = s.current.and_then(|id| s.quality.get(&id));
         ui.columns(2, |columns| {

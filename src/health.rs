@@ -1,3 +1,4 @@
+pub(crate) mod compatibility;
 use crate::{
     model::{Server, Settings},
     protocol::{Core, CoreKind, CorePaths},
@@ -203,12 +204,6 @@ fn request_failure(err: &reqwest::Error) -> &'static str {
         if description.contains("10054") || description.contains("10053") {
             return "туннель закрылся до получения ответа HTTPS";
         }
-        if description.contains("tls alert")
-            || description.contains("tls handshake")
-            || description.contains("received fatal alert")
-        {
-            return "TLS-рукопожатие с HTTPS-сайтом завершилось ошибкой";
-        }
         if inner.downcast_ref::<std::io::Error>().is_some_and(|e| {
             matches!(
                 e.kind(),
@@ -222,9 +217,16 @@ fn request_failure(err: &reqwest::Error) -> &'static str {
             .is_some_and(hyper::Error::is_incomplete_message)
             || description.contains("close_notify")
             || description.contains("unexpected eof")
+            || description.contains("tls handshake eof")
             || description.contains("connection reset")
         {
             return "туннель закрылся до получения ответа HTTPS";
+        }
+        if description.contains("tls alert")
+            || description.contains("tls handshake")
+            || description.contains("received fatal alert")
+        {
+            return "TLS-рукопожатие с HTTPS-сайтом завершилось ошибкой";
         }
         cause = inner.source();
     }
@@ -416,7 +418,11 @@ pub(crate) async fn peer_diagnostic(server: &Server, settings: &Settings) -> &'s
 }
 
 pub fn short_reason(reason: &str) -> &'static str {
-    if reason.contains("во время проверки: REALITY:") {
+    if reason.starts_with("Таймаут TCP") {
+        "Таймаут TCP до VPN-сервера"
+    } else if reason.starts_with("Таймаут DNS сервера") {
+        "Таймаут DNS сервера"
+    } else if reason.contains("во время проверки: REALITY:") {
         "Ошибка REALITY"
     } else if reason.contains("во время проверки: TLS до сервера:") {
         "TLS сервера"
