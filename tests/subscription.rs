@@ -15,6 +15,94 @@ fn direct() {
     assert_eq!(s.sni, "example.com");
 }
 #[test]
+fn omitted_fp_uses_neko_defaults_only_for_sing_box() {
+    use vless_chrome_client::protocol::sing_box_configuration;
+    let ep = Endpoint {
+        port: 11000,
+        username: "test".into(),
+        password: "test".into(),
+    };
+    let tls = parse_link(URI).unwrap();
+    let reality = URI.replace(
+        "security=tls",
+        "security=reality&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    );
+    let sb = |server: &_| sing_box_configuration(server, &ep)["outbounds"][0]["tls"].clone();
+    assert!(sb(&tls).get("utls").is_none());
+    assert_eq!(sb(&tls)["insecure"], false);
+    assert_eq!(
+        sb(&parse_link(&reality).unwrap())["utls"]["fingerprint"],
+        "random"
+    );
+    assert_eq!(
+        configuration(&tls, &ep)["outbounds"][0]["streamSettings"]["tlsSettings"]["fingerprint"],
+        "chrome"
+    );
+    for link in [URI, &reality] {
+        let explicit = parse_link(&link.replace("type=tcp", "type=tcp&fp=firefox")).unwrap();
+        assert_eq!(sb(&explicit)["utls"]["fingerprint"], "firefox");
+        assert_eq!(explicit.xray_fingerprint(), "firefox");
+    }
+}
+
+#[test]
+fn refresh_migrates_inferred_chrome_without_reusing_old_probe_results() {
+    let mut c = Config::default();
+    let source = Some(Uuid::new_v4());
+    let mut old = parse_link(URI).unwrap();
+    old.fingerprint = "chrome".into();
+    old.auto = true;
+    let old_id = old.id;
+    merge(&mut c, vec![old], source);
+    merge(&mut c, parse(URI).unwrap(), source);
+    let latest = &c.servers[0];
+    assert_ne!(latest.id, old_id);
+    assert_eq!(c.primary, Some(latest.id));
+    assert!(latest.auto);
+    assert_eq!(latest.sing_box_fingerprint(), "none");
+}
+
+#[test]
+fn nekoray_export_accepts_only_supported_peer_dns_preferences() {
+    use vless_chrome_client::{
+        protocol::{sing_box_configuration, CoreKind},
+        subscription::compare,
+    };
+    let mut config = serde_json::json!({"outbounds":[
+        {"type":"vless","tag":"proxy","server":"example.com","server_port":443,
+         "uuid":"00000000-0000-0000-0000-000000000001","flow":"","domain_strategy":"","packet_encoding":"",
+         "tls":{"enabled":true, "server_name":"example.com"}},
+        {"type":"direct", "tag":"outside"}],
+        "dns":{"servers":[{"address":"https://untrusted.invalid/dns"}]}
+    });
+    let tls = parse_link(URI).unwrap();
+    assert!(compare(&tls, &config.to_string()).unwrap().is_empty());
+    config["outbounds"][0]["domain_strategy"] = "ipv4_only".into();
+    let server = parse(&config.to_string()).unwrap().remove(0);
+    let ep = Endpoint {
+        port: 11000,
+        username: "test".into(),
+        password: "test".into(),
+    };
+    let generated = sing_box_configuration(&server, &ep);
+    assert_eq!(
+        generated["outbounds"][0]["domain_resolver"]["strategy"],
+        "ipv4_only"
+    );
+    assert!(CoreKind::Xray.supports(&server).is_err());
+    assert!(!generated.to_string().contains("untrusted"));
+    assert!(compare(&tls, &config.to_string())
+        .unwrap()
+        .contains(&"выбор IP сервера"));
+    let round_trip = parse(&generated.to_string()).unwrap().remove(0);
+    assert_eq!(round_trip.domain_strategy, "ipv4_only");
+    config["outbounds"][0]["domain_strategy"] = "other".into();
+    assert!(parse(&config.to_string()).is_err());
+    config["outbounds"][0]["domain_strategy"] = "".into();
+    config["outbounds"][0]["domain_resolver"] = serde_json::json!({"server":"custom"});
+    assert!(parse(&config.to_string()).is_err());
+}
+#[test]
 fn base64_dedup() {
     assert_eq!(
         parse(&STANDARD.encode(format!("{URI}\n{URI}")))

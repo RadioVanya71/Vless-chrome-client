@@ -137,11 +137,7 @@ pub fn parse_link(input: &str) -> Result<Server> {
         Err(_) if sni.parse::<std::net::IpAddr>().is_ok() => sni.to_owned(),
         Err(_) => bail!("Неверное имя TLS/SNI"),
     };
-    let fingerprint = q
-        .get("fp")
-        .filter(|fp| !fp.is_empty())
-        .cloned()
-        .unwrap_or_else(|| "chrome".into());
+    let fingerprint = get("fp", "");
     let mode = get("mode", "");
     match transport.as_str() {
         "grpc" => ensure!(
@@ -198,6 +194,7 @@ pub fn parse_link(input: &str) -> Result<Server> {
         transport,
         sni,
         fingerprint,
+        domain_strategy: String::new(),
         public_key,
         short_id,
         flow,
@@ -313,7 +310,7 @@ fn normalize_security(s: &mut Server) -> Result<()> {
     ensure!(!s.sni.is_empty(), "Пустое имя сервера SNI для REALITY");
     ensure!(
         matches!(
-            s.fingerprint.as_str(),
+            s.sing_box_fingerprint(),
             "chrome"
                 | "firefox"
                 | "safari"
@@ -384,17 +381,36 @@ fn sing_box_profile(profile: &Value) -> Result<Server> {
             "tls",
             "transport",
             "domain_resolver",
+            "domain_strategy",
         ],
     )?;
     ensure!(
         profile["type"] == "vless",
         "Ожидается исходящий профиль VLESS"
     );
+    // NekoRay includes domain_strategy even with the default resolver. Accept
+    // only a family preference, never a DNS endpoint or arbitrary dial options.
+    let legacy = string_field(profile, "domain_strategy")?.unwrap_or_default();
+    let modern = match profile.get("domain_resolver") {
+        None => "",
+        Some(value) if value == "system" => "",
+        Some(value) if value["server"] == "system" => {
+            check_fields(value, &["server", "strategy"])?;
+            string_field(value, "strategy")?.unwrap_or_default()
+        }
+        _ => bail!("Профиль использует отдельный DNS-резолвер"),
+    };
     ensure!(
-        profile
-            .get("domain_resolver")
-            .is_none_or(|value| value == "system"),
-        "Профиль использует отдельный DNS-резолвер"
+        legacy.is_empty() || modern.is_empty() || legacy == modern,
+        "Указаны разные режимы выбора IP сервера"
+    );
+    let strategy = if legacy.is_empty() { modern } else { legacy };
+    ensure!(
+        matches!(
+            strategy,
+            "" | "prefer_ipv4" | "prefer_ipv6" | "ipv4_only" | "ipv6_only"
+        ),
+        "Неподдерживаемый режим выбора IP сервера"
     );
     ensure!(
         matches!(string_field(profile, "network")?, None | Some("" | "tcp")),
@@ -450,7 +466,12 @@ fn sing_box_profile(profile: &Value) -> Result<Server> {
         if let Some(utls) = tls.get("utls") {
             check_fields(utls, &["enabled", "fingerprint"])?;
             if utls["enabled"] == true {
-                query.append_pair("fp", string_field(utls, "fingerprint")?.unwrap_or("chrome"));
+                query.append_pair(
+                    "fp",
+                    string_field(utls, "fingerprint")?
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or("chrome"),
+                );
             } else {
                 query.append_pair("fp", "none");
             }
@@ -539,7 +560,9 @@ fn sing_box_profile(profile: &Value) -> Result<Server> {
             }
         }
     }
-    parse_link(url.as_str())
+    let mut server = parse_link(url.as_str())?;
+    server.domain_strategy = strategy.into();
+    Ok(server)
 }
 
 fn entries(body: &str) -> Result<Vec<Value>> {
@@ -856,11 +879,18 @@ fn same_subscription_server(previous: &Server, incoming: &Server) -> bool {
         && previous.sni == incoming.sni
 }
 
-fn same_server_after_uuid_rotation(previous: &Server, incoming: &Server) -> bool {
-    same_subscription_server(previous, incoming)
-        && (previous.same_endpoint(incoming)
-            || (previous.user != incoming.user
-                && previous.connection_differences(incoming) == ["UUID"]))
+fn refresh_match(previous: &Server, incoming: &Server) -> bool {
+    if !same_subscription_server(previous, incoming) {
+        return false;
+    }
+    // Older releases stored "chrome" when fp was absent. Only migrate
+    // preferences when all other connection fields still match.
+    let mut before = previous.clone();
+    if incoming.fingerprint.is_empty() && before.fingerprint == "chrome" {
+        before.fingerprint.clear();
+    }
+    before.user = incoming.user;
+    before.same_endpoint(incoming)
 }
 
 fn rotated_profile<'a>(
@@ -873,12 +903,12 @@ fn rotated_profile<'a>(
     let mut previous = config
         .servers
         .iter()
-        .filter(|old| old.source == source && same_server_after_uuid_rotation(old, profile));
+        .filter(|old| old.source == source && refresh_match(old, profile));
     let old = previous.next()?;
     if previous.next().is_some()
         || incoming
             .iter()
-            .any(|other| other.id != profile.id && same_server_after_uuid_rotation(old, other))
+            .any(|other| other.id != profile.id && refresh_match(old, other))
     {
         return None;
     }

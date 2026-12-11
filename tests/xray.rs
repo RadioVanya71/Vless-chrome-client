@@ -34,9 +34,12 @@ async fn supported_configs_and_core_lifecycle() {
         let path = PathBuf::from(std::env::var_os(path).expect("Supply the pinned official core"));
         protocol::check_core_version(kind, &path).await.unwrap();
         for params in parameters {
-            let server = parse_link(&format!(
+            let mut server = parse_link(&format!(
                 "vless://00000000-0000-0000-0000-000000000001@example.com:443?{params}&sni=example.com"
             )).unwrap();
+            if kind == CoreKind::SingBox && *params == "type=tcp&security=tls" {
+                server.domain_strategy = "prefer_ipv4".into();
+            }
             let endpoint = Endpoint { port: 10999, username: "u".into(), password: "p".into() };
             let (args, config) = match kind {
                 CoreKind::Xray => (&["run", "-test", "-config", "stdin:", "-format", "json"][..],

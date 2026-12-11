@@ -98,7 +98,7 @@ impl CoreKind {
                 );
                 ensure!(
                     matches!(
-                        s.fingerprint.as_str(),
+                        s.sing_box_fingerprint(),
                         "none"
                             | "chrome"
                             | "firefox"
@@ -115,6 +115,10 @@ impl CoreKind {
                 );
             }
             Self::Xray => {
+                ensure!(
+                    s.domain_strategy.is_empty() || s.host.parse::<std::net::IpAddr>().is_ok(),
+                    "Выбор IP сервера из профиля NekoBox требует sing-box"
+                );
                 ensure!(
                     !matches!(s.transport.as_str(), "http" | "quic"),
                     "Этот транспорт требует sing-box"
@@ -216,12 +220,12 @@ pub fn executable() -> Result<PathBuf> {
 pub fn configuration(s: &Server, ep: &Endpoint) -> Value {
     let mut stream = json!({"network":s.transport,"security":s.security});
     if s.security == "reality" {
-        stream["realitySettings"] = json!({"serverName":s.sni,"fingerprint":s.fingerprint,"password":s.public_key,"shortId":s.short_id,"spiderX":s.spider_x,"mldsa65Verify":s.mldsa65_verify,"show":false});
+        stream["realitySettings"] = json!({"serverName":s.sni,"fingerprint":s.xray_fingerprint(),"password":s.public_key,"shortId":s.short_id,"spiderX":s.spider_x,"mldsa65Verify":s.mldsa65_verify,"show":false});
     } else {
         let fingerprint = if s.fingerprint == "none" {
             "unsafe"
         } else {
-            &s.fingerprint
+            s.xray_fingerprint()
         };
         stream["tlsSettings"] = json!({
             "serverName":s.sni, "allowInsecure":false, "useSystemCA":true,
@@ -269,8 +273,9 @@ fn transport_hosts(host: &str) -> Vec<&str> {
 
 pub fn sing_box_configuration(s: &Server, ep: &Endpoint) -> Value {
     let mut tls = json!({"enabled":true, "server_name":s.sni, "insecure":false});
-    if s.fingerprint != "none" {
-        tls["utls"] = json!({"enabled":true,"fingerprint":s.fingerprint});
+    let fingerprint = s.sing_box_fingerprint();
+    if fingerprint != "none" {
+        tls["utls"] = json!({"enabled":true,"fingerprint":fingerprint});
     }
     if !s.alpn.is_empty() {
         tls["alpn"] = json!(s.alpn);
@@ -283,6 +288,9 @@ pub fn sing_box_configuration(s: &Server, ep: &Endpoint) -> Value {
         "flow":s.flow.strip_suffix("-udp443").unwrap_or(&s.flow),"network":"tcp","tls":tls,
         "packet_encoding":s.packet_encoding.as_deref().unwrap_or("")
     });
+    if !s.domain_strategy.is_empty() {
+        outbound["domain_resolver"] = json!({"server":"system","strategy":s.domain_strategy});
+    }
     let transport = match s.transport.as_str() {
         "ws" => {
             let mut ws = json!({"type":"ws","path":s.transport_path()});

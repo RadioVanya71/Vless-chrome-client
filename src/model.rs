@@ -18,6 +18,8 @@ pub struct Server {
     pub transport: String,
     pub sni: String,
     pub fingerprint: String,
+    #[serde(default)]
+    pub domain_strategy: String,
     pub public_key: String,
     pub short_id: String,
     pub flow: String,
@@ -48,6 +50,23 @@ fn no_encryption() -> String {
 }
 
 impl Server {
+    // Keep an omitted URI fingerprint distinct from an explicit provider choice.
+    // Old saved profiles keep their original value until the next import.
+    pub fn sing_box_fingerprint(&self) -> &str {
+        match self.fingerprint.as_str() {
+            "" if self.security == "reality" => "random",
+            "" => "none",
+            fp => fp,
+        }
+    }
+
+    pub fn xray_fingerprint(&self) -> &str {
+        match self.fingerprint.as_str() {
+            "" => "chrome",
+            fp => fp,
+        }
+    }
+
     pub fn transport_path(&self) -> String {
         let Some((path, query)) = self.path.split_once('?') else {
             return self.path.clone();
@@ -82,18 +101,26 @@ impl Server {
         let grpc = self.transport == "grpc" || other.transport == "grpc";
         [
             ("адрес", self.host != other.host),
+            (
+                "выбор IP сервера",
+                self.domain_strategy != other.domain_strategy,
+            ),
             ("порт", self.port != other.port),
             ("UUID", self.user != other.user),
             ("транспорт", self.transport != other.transport),
             ("TLS / REALITY", self.security != other.security),
             ("flow", self.flow != other.flow),
             ("SNI", self.sni != other.sni),
-            ("отпечаток TLS", self.fingerprint != other.fingerprint),
+            (
+                "отпечаток TLS",
+                self.sing_box_fingerprint() != other.sing_box_fingerprint(),
+            ),
             ("ALPN", self.alpn != other.alpn),
             ("VLESS encryption", self.encryption != other.encryption),
             (
                 "packet encoding",
-                self.packet_encoding != other.packet_encoding,
+                self.packet_encoding.as_deref().unwrap_or_default()
+                    != other.packet_encoding.as_deref().unwrap_or_default(),
             ),
             (
                 "публичный ключ REALITY",
