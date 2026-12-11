@@ -56,7 +56,7 @@ impl CoreChoice {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum CoreKind {
     SingBox,
     Xray,

@@ -36,6 +36,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif self.path == '/once':
+            self.send_response(503 if getattr(self.server, 'already_tested', False) else 204)
+            self.server.already_tested = True
+            self.send_header('Content-Length', '0')
+            self.end_headers()
         elif self.path == '/stall':
             time.sleep(8)
             self.close_connection = True

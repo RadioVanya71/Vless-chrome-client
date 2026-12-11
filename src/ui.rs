@@ -742,13 +742,6 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
                 if ui.add_enabled(s.proxy_ready, action(ui, &label)).clicked() {
                     cmds.push(Command::ConnectBrowser);
                 }
-                if !s.config.settings.launch_chrome
-                    && ui
-                        .add_enabled(s.proxy_ready, egui::Button::new(tr(ui.ctx(), "Подключить")))
-                        .clicked()
-                {
-                    cmds.push(Command::Connect);
-                }
             }
             if s.desired {
                 let browser = egui::Button::new(s.config.settings.browser.label())
@@ -769,57 +762,8 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
                 }
             }
         });
-        if !s.desired
-            && s.current.is_none()
-            && s.config.mode == Mode::Manual
-            && setup_action(s).is_none()
-        {
-            if let Some(server) =
-                selected.filter(|p| p.source.is_some() || p.fingerprint != "chrome")
-            {
-                ui.add_space(4.0);
-                let key = ui.id().with(("compatibility-search", server.id));
-                let mut others = ui.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
-                if server.source.is_some()
-                    && s.config
-                        .servers
-                        .iter()
-                        .any(|p| p.source == server.source && p.id != server.id)
-                {
-                    if ui
-                        .checkbox(
-                            &mut others,
-                            tr(
-                                ui.ctx(),
-                                "При неудаче подключиться к другому серверу этой подписки",
-                            ),
-                        )
-                        .changed()
-                    {
-                        ui.data_mut(|data| data.insert_temp(key, others));
-                    }
-                } else {
-                    others = false;
-                }
-                if ui
-                    .add_enabled(
-                        s.proxy_ready && !s.importing,
-                        egui::Button::new(tr(ui.ctx(), "Подобрать подключение и открыть браузер")),
-                    )
-                    .clicked()
-                {
-                    cmds.push(Command::ConnectCompatible(server.id, others));
-                    ui.data_mut(|data| data.remove::<bool>(key));
-                }
-                muted(ui, match (server.source.is_some(),server.fingerprint=="chrome") {
-                    (true,false) => "Для этого сервера проверим формат Clash.Meta у провайдера и при необходимости отпечаток TLS Chrome. Рабочий вариант сохраним отдельно.",
-                    (true,true) => "Запросим у провайдера формат Clash.Meta для этого сервера. Рабочий вариант сохраним отдельно.",
-                    _ => "Проверим этот сервер с отпечатком TLS Chrome. Рабочий вариант сохраним отдельно.",
-                });
-            }
-        }
         ui.add_space(6.0);
-        let quality = s.current.and_then(|id| s.quality.get(&id));
+        let quality = selected_id.and_then(|id| s.quality.get(&id));
         ui.columns(2, |columns| {
             metric(
                 &mut columns[0],
@@ -929,17 +873,27 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
         );
     });
     if let Some(ports) = s.active_ports {
-        card(ui, SURFACE, |ui| {
-            ui.label(
-                RichText::new(tr(ui.ctx(), "Ручное подключение приложения"))
-                    .size(18.0)
-                    .strong(),
-            );
-            ui.monospace(format!(
-                "SOCKS5  127.0.0.1:{}\nHTTP    127.0.0.1:{}",
-                ports.socks, ports.http
-            ));
-        });
+        ui.collapsing(
+            tr(ui.ctx(), "Ручное подключение приложения"),
+            |ui| {
+                ui.monospace(format!(
+                    "SOCKS5  127.0.0.1:{}\nHTTP    127.0.0.1:{}",
+                    ports.socks, ports.http
+                ));
+                if !s.desired
+                    && !s.config.settings.launch_chrome
+                    && setup_action(s).is_none()
+                    && ui
+                        .add_enabled(
+                            s.proxy_ready,
+                            egui::Button::new(tr(ui.ctx(), "Подключить без браузера")),
+                        )
+                        .clicked()
+                {
+                    cmds.push(Command::Connect);
+                }
+            },
+        );
     }
     destination
 }
@@ -1072,6 +1026,12 @@ fn servers(
             muted(ui, format!("Осталось: {}", s.pending_checks.len()));
         }
     });
+    if total > 0 && s.config.mode == Mode::Manual && !s.desired {
+        muted(
+            ui,
+            "Дважды нажмите на название сервера, чтобы подключиться и открыть браузер.",
+        );
+    }
     refresh_feedback(ui, s);
     if s.config.subscriptions.is_empty() {
         muted(
@@ -1177,7 +1137,15 @@ fn servers(
             };
             let name = RichText::new(label).color(tone(ui.ctx(), if active { GOOD } else { TEXT }));
             let name_hit = row_label(ui, cols.name, name);
-            if name_hit.on_hover_text(server.label()).clicked() {
+            if name_hit.double_clicked()
+                && !s.desired
+                && s.proxy_ready
+                && s.config.mode == Mode::Manual
+            {
+                s.config.primary = Some(server.id);
+                cmds.extend([Command::Save, Command::ConnectBrowser]);
+                *details = None;
+            } else if name_hit.on_hover_text(server.label()).clicked() {
                 *details = (Some(server.id) != *details).then_some(server.id);
             }
             let hint = q.last_error.as_deref().unwrap_or("HTTPS через VLESS");
@@ -1221,6 +1189,28 @@ fn servers(
                     }
                     if let Some(reason) = &q.last_error {
                         ui.colored_label(tone(ui.ctx(), WARN), reason);
+                    }
+                    if let Some(route) = s.config.verified.get(&server.id) {
+                        if let Some(core) = route.core {
+                            muted(
+                                ui,
+                                format!(
+                                    "{} · {}",
+                                    tr(ui.ctx(), "Последняя успешная проверка"),
+                                    core.label()
+                                ),
+                            );
+                        }
+                        if let Some(profile) = &route.profile {
+                            muted(
+                                ui,
+                                format!(
+                                    "{} · {}",
+                                    tr(ui.ctx(), "Отличия от исходного профиля"),
+                                    server.connection_differences(profile).join(", ")
+                                ),
+                            );
+                        }
                     }
                     comparison.show(ui, server);
                     for kind in [
@@ -1288,6 +1278,7 @@ fn servers(
     }
     if let Some(id) = remove {
         s.config.servers.retain(|server| server.id != id);
+        s.config.verified.remove(&id);
         if s.config.primary == Some(id) {
             s.config.primary = None;
         }
@@ -1457,6 +1448,13 @@ fn settings(ui: &mut egui::Ui, c: &mut Settings, cmds: &mut Vec<Command>) {
                     0..=168
                 );
             });
+        ui.checkbox(
+            &mut c.allow_chrome_tls,
+            tr(
+                ui.ctx(),
+                "При сбое дополнительно проверять отпечаток TLS Chrome",
+            ),
+        );
         ui.checkbox(
             &mut c.check_page,
             tr(ui.ctx(), "Проверять загрузку своего сайта"),

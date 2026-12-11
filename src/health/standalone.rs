@@ -48,9 +48,11 @@ async fn alternate_address_preserves_reality_identity() {
     let (uri, settings, path) = fixture();
     let server = subscription::parse_link(&uri.replace("@127.0.0.1:", "@edge.test:")).unwrap();
     let addresses = ["127.0.0.2".parse().unwrap(), "127.0.0.1".parse().unwrap()];
-    let (mut core, _) = retry_addresses(&[(CoreKind::Xray, &path)], &server, &settings, &addresses)
-        .await
-        .expect("second peer address must pass authenticated HTTPS");
+    let (mut core, _, ip) =
+        retry_addresses(&[(CoreKind::Xray, &path)], &server, &settings, &addresses)
+            .await
+            .expect("second peer address must pass authenticated HTTPS");
+    assert_eq!(ip, Some(addresses[1]));
     assert_eq!(server.host, "edge.test");
     assert_eq!(server.sni, "localhost");
     assert_eq!(server.fingerprint, "firefox");
@@ -112,13 +114,38 @@ async fn subscription_to_browser_without_external_proxy() {
                 Ok(())
             },
         ));
-        tx.send(if recover {
-            Command::ConnectCompatible(id, false)
-        } else {
-            Command::ConnectBrowser
-        })
-        .await
-        .unwrap();
+        if recover {
+            tx.send(Command::CheckAll).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(60), async {
+                loop {
+                    if state
+                        .lock()
+                        .unwrap()
+                        .quality
+                        .get(&id)
+                        .and_then(|q| q.last_check)
+                        .is_some()
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                }
+            })
+            .await
+            .expect("server list check did not finish");
+            let mut s = state.lock().unwrap();
+            assert!(s.quality[&id].current_ms.is_some());
+            assert!(s.current.is_none() && !s.desired && launches.try_recv().is_err());
+            assert_eq!(s.config.verified[&id].core, Some(kind));
+            assert!(s.config.verified[&id]
+                .profile
+                .as_ref()
+                .unwrap()
+                .same_endpoint(&expected));
+            // Connecting must use the exact tested route even if refresh is unavailable.
+            s.config.subscriptions[0].url = "https://127.0.0.1:1/offline".into();
+        }
+        tx.send(Command::ConnectBrowser).await.unwrap();
         let ports = tokio::time::timeout(Duration::from_secs(30), launches.recv())
             .await
             .expect("browser launch after HTTPS")
@@ -127,18 +154,22 @@ async fn subscription_to_browser_without_external_proxy() {
             let active = state.lock().unwrap();
             let verified = active.current.unwrap();
             assert_eq!(active.config.primary, Some(verified));
+            assert_eq!(verified, id);
+            assert_eq!(active.config.servers.len(), 1);
             if recover {
-                assert_ne!(verified, id);
-                assert_eq!(active.config.servers.len(), 2);
                 assert_eq!(active.config.servers[0].source, Some(source));
                 assert_ne!(active.config.servers[0].user, expected.user);
-                let copy = &active.config.servers[1];
-                assert_eq!(copy.source, None);
-                assert!(expected.same_endpoint(copy));
+                assert!(active.config.verified[&id]
+                    .profile
+                    .as_ref()
+                    .unwrap()
+                    .same_endpoint(&expected));
                 #[cfg(windows)]
-                assert_eq!(crate::config::load(&dir).unwrap().primary, Some(verified));
-            } else {
-                assert_eq!(verified, id);
+                {
+                    let loaded = crate::config::load(&dir).unwrap();
+                    assert_eq!(loaded.primary, Some(id));
+                    assert_eq!(loaded.verified[&id].core, Some(kind));
+                }
             }
             assert_eq!(active.core, Some(kind));
             assert!(active.quality[&verified].current_ms.is_some());
@@ -179,6 +210,10 @@ async fn subscription_to_browser_without_external_proxy() {
         .unwrap();
         assert!(client.get(&settings.probe_url).send().await.is_err());
         assert!(launches.try_recv().is_err());
+        #[cfg(windows)]
+        if recover && kind == CoreKind::Xray {
+            crate::browser_fixture::verify_browser_isolation().await;
+        }
         tx.send(Command::Shutdown).await.unwrap();
         worker.await.unwrap();
         std::fs::remove_dir_all(dir).unwrap();
@@ -204,13 +239,12 @@ async fn chrome_retry_recovers_qq_rejection_without_editing_the_original() {
     assert!(start_probed(&paths, &original, &settings, false)
         .await
         .is_err());
-    let (mut verified, _, copy) = compatibility::connect(&paths, &original, &settings, None)
-        .await
-        .unwrap();
-    let copy = copy.unwrap();
+    settings.allow_chrome_tls = true;
+    let plan = compatibility::Plan::new(&Config::default(), false);
+    let (mut verified, _, route) = plan.connect(&paths, &original, &settings).await.unwrap();
+    let copy = route.profile.unwrap();
     assert_eq!(original.fingerprint, "qq");
     assert_eq!(copy.fingerprint, "chrome");
-    assert_ne!(copy.id, original.id);
     assert_eq!(copy.connection_differences(&original), ["отпечаток TLS"]);
     assert!(copy.source.is_none() && !copy.auto);
     probe(&verified.endpoint, &settings).await.unwrap();
@@ -219,47 +253,50 @@ async fn chrome_retry_recovers_qq_rejection_without_editing_the_original() {
 
 #[tokio::test]
 #[ignore = "requires scripts/e2e.py"]
-async fn same_subscription_search_is_explicit_and_works_with_one_permit() {
+async fn one_private_success_cannot_launch_browser_after_gateway_failure() {
     let (uri, mut settings, path) = fixture();
     settings.core = CoreChoice::Xray;
-    settings.concurrency = 1;
-    let mut paths = CorePaths::alongside_xray(path);
-    paths.verify().await;
-    let mut good = subscription::parse_link(&uri).unwrap();
-    good.source = Some(Uuid::new_v4());
-    let mut unavailable = good.clone();
-    unavailable.id = Uuid::new_v4();
-    unavailable.port = 1;
-    let limiter = Arc::new(Semaphore::new(1));
-    let only_selected = compatibility::search(
-        &paths,
-        &unavailable,
-        &settings,
-        None,
-        vec![],
-        limiter.clone(),
-    )
-    .await;
-    assert!(only_selected.is_err());
-    let peers = compatibility::other_peers(&unavailable, std::slice::from_ref(&good));
-    let (mut verified, _, result) = tokio::time::timeout(
-        Duration::from_secs(30),
-        compatibility::search(
-            &paths,
-            &unavailable,
-            &settings,
-            None,
-            peers,
-            limiter.clone(),
-        ),
-    )
+    settings.probe_url = settings.probe_url.replace("generate_204", "once");
+    let server = subscription::parse_link(&uri).unwrap();
+    let id = server.id;
+    let config = Config {
+        settings,
+        primary: Some(id),
+        servers: vec![server],
+        ..Config::default()
+    };
+    let dir = std::env::temp_dir().join(format!("vless-{id}"));
+    std::fs::create_dir(&dir).unwrap();
+    let state = Arc::new(Mutex::new(State::new(config)));
+    let (tx, rx) = mpsc::channel(8);
+    let worker = tokio::spawn(failover::run_with_browser(
+        state.clone(),
+        rx,
+        dir.clone(),
+        path,
+        |_, _, _| panic!("one successful request is not enough to launch the browser"),
+    ));
+    tx.send(Command::ConnectBrowser).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let failed = {
+                let s = state.lock().unwrap();
+                !s.desired
+                    && s.current.is_none()
+                    && s.quality
+                        .get(&id)
+                        .and_then(|q| q.last_error.as_ref())
+                        .is_some_and(|e| e.contains("SOCKS5 браузера") && e.contains("503"))
+            };
+            if failed {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
     .await
-    .unwrap()
-    .unwrap();
-    let result = result.unwrap();
-    assert_eq!(result.original.id, good.id);
-    assert!(result.copy.is_none());
-    assert_eq!(limiter.available_permits(), 1);
-    probe(&verified.endpoint, &settings).await.unwrap();
-    verified.stop().await;
+    .expect("the second request through the public port must reject a 503");
+    tx.send(Command::Shutdown).await.unwrap();
+    worker.await.unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }

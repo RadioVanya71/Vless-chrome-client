@@ -26,7 +26,6 @@ pub type Shared = Arc<Mutex<State>>;
 pub enum Command {
     Connect,
     ConnectBrowser,
-    ConnectCompatible(Uuid, bool),
     Disconnect,
     CheckAll,
     CompareLocal(u16),
@@ -41,7 +40,20 @@ pub enum Command {
 }
 type ImportResult = (Option<Subscription>, anyhow::Result<ImportReport>);
 type Import = JoinHandle<Vec<ImportResult>>;
-type Connection = JoinHandle<anyhow::Result<(Core, f64, Option<health::compatibility::Verified>)>>;
+type Connection = JoinHandle<anyhow::Result<health::compatibility::Connection>>;
+fn verify_browser(port: u16, settings: model::Settings) -> JoinHandle<health::Measurement> {
+    tokio::spawn(async move {
+        let endpoint = proxy::Endpoint {
+            port,
+            username: String::new(),
+            password: String::new(),
+        };
+        health::probe(&endpoint, &settings)
+            .await
+            .map_err(|e| e.to_string())
+    })
+}
+
 fn event(s: &Shared, text: &str) {
     s.lock().unwrap().event(text);
 }
@@ -292,6 +304,7 @@ pub(crate) async fn run_with_browser(
     let mut next_active = Instant::now();
     let mut force_all = false;
     let mut open_browser = false;
+    let mut browser_check: Option<(u64, JoinHandle<health::Measurement>)> = None;
     let mut limit = state.lock().unwrap().config.settings.concurrency;
     let mut limiter = Arc::new(Semaphore::new(limit));
     let (sample_tx, mut sample_rx) = mpsc::channel::<(u64, health::Sample)>(64);
@@ -300,42 +313,23 @@ pub(crate) async fn run_with_browser(
     let mut last_traffic = Instant::now();
     loop {
         let cmd = tokio::select! {c=rx.recv()=>Some(c.unwrap_or(Command::Shutdown)),_=ticker.tick()=>None};
-        let mut compatibility = None;
         match cmd {
             Some(Command::Shutdown) => break,
-            Some(
-                connect @ (Command::Connect
-                | Command::ConnectBrowser
-                | Command::ConnectCompatible(..)),
-            ) => {
+            Some(connect @ (Command::Connect | Command::ConnectBrowser)) => {
                 manual_retry = None;
                 let mut s = state.lock().unwrap();
-                if let Command::ConnectCompatible(id, other_servers) = connect {
-                    if s.desired
-                        || s.current.is_some()
-                        || s.importing
-                        || switching.is_some()
-                        || s.config.mode != Mode::Manual
-                        || s.config.primary != Some(id)
-                    {
-                        continue;
-                    }
-                    compatibility = Some((id, other_servers));
-                }
                 if !s.proxy_ready {
                     s.event("Проверьте порты прокси и перезапустите клиент");
                 } else if paths.ready(s.config.settings.core) {
-                    if compatibility.is_some() {
+                    if s.config.mode == Mode::Manual {
                         abort(&mut round);
                         force_all = false;
                         epoch += 1;
                         s.probing = false;
                         s.pending_checks.clear();
                     }
-                    open_browser = matches!(
-                        connect,
-                        Command::ConnectBrowser | Command::ConnectCompatible(..)
-                    ) || s.config.settings.launch_chrome;
+                    open_browser = matches!(connect, Command::ConnectBrowser)
+                        || s.config.settings.launch_chrome;
                     s.desired = true;
                     s.status = "Проверка подключения…".into();
                     next_check = Instant::now();
@@ -483,21 +477,14 @@ pub(crate) async fn run_with_browser(
                 let _ = response.send(reply);
             }
             Some(Command::Chrome) => {
-                let c = state.lock().unwrap().config.clone();
-                let connected = {
-                    let s = state.lock().unwrap();
-                    s.current
-                        .and_then(|id| s.quality.get(&id))
-                        .is_some_and(|q| q.current_ms.is_some())
-                };
-                if connected {
-                    if launch_browser(&c.settings, &dir, ports).is_ok() {
-                        open_browser = false;
-                    } else {
-                        event(&state, "Браузер не запущен. Проверьте путь к EXE");
-                    }
-                } else {
-                    event(&state, "Сначала подключитесь");
+                let mut s = state.lock().unwrap();
+                if s.current.is_some() && browser_check.is_none() {
+                    let generation = route_tx.borrow().generation;
+                    browser_check = Some((
+                        generation,
+                        verify_browser(ports.socks, s.config.settings.clone()),
+                    ));
+                    s.status = "Проверка соединения браузера…".into();
                 }
             }
             Some(Command::LaunchApp(id)) => {
@@ -694,7 +681,7 @@ pub(crate) async fn run_with_browser(
             let (_, j) = switching.take().unwrap();
             j.abort();
         }
-        while let Ok((e, (id, ms, checked_at))) = sample_rx.try_recv() {
+        while let Ok((e, (id, result, checked_at))) = sample_rx.try_recv() {
             if e == epoch {
                 state.lock().unwrap().pending_checks.remove(&id);
             }
@@ -703,9 +690,19 @@ pub(crate) async fn run_with_browser(
                 && active.as_ref().is_none_or(|(s, _)| s.id != id)
             {
                 let mut s = state.lock().unwrap();
-                let q = s.quality.entry(id).or_default();
-                if q.last_check.is_none_or(|t| t <= checked_at) {
-                    q.record_probe(ms, checked_at, &cfg.settings);
+                if s.quality
+                    .get(&id)
+                    .and_then(|q| q.last_check)
+                    .is_none_or(|t| t <= checked_at)
+                {
+                    let ms = result.map(|(ms, route)| {
+                        s.config.verified.insert(id, route);
+                        ms
+                    });
+                    s.quality
+                        .entry(id)
+                        .or_default()
+                        .record_probe(ms, checked_at, &cfg.settings);
                 }
             }
         }
@@ -748,51 +745,25 @@ pub(crate) async fn run_with_browser(
             limiter = Arc::new(Semaphore::new(limit));
         }
         if switching.as_ref().is_some_and(|(_, j)| j.is_finished()) {
-            let (mut server, j) = switching.take().unwrap();
+            let (server, j) = switching.take().unwrap();
             match j.await {
-                Ok(Ok((core, measurement, variant))) => {
-                    manual_retry = None;
-                    let new_selection = variant.is_some();
-                    if let Some(verified) = variant {
-                        let mut s = state.lock().unwrap();
-                        if !s.desired
-                            || s.config.mode != Mode::Manual
-                            || s.config.primary != Some(server.id)
-                            || !s
-                                .config
+                Ok(Ok((mut core, measurement, verified))) => {
+                    let still_selected = {
+                        let s = state.lock().unwrap();
+                        s.desired
+                            && (s.config.mode != Mode::Manual
+                                || s.config.primary == Some(server.id))
+                            && s.config
                                 .servers
                                 .iter()
                                 .any(|old| old.id == server.id && old.same_endpoint(&server))
-                        {
-                            open_browser = false;
-                            continue;
-                        }
-                        if !s.config.servers.iter().any(|old| {
-                            old.id == verified.original.id
-                                && old.source == server.source
-                                && old.same_endpoint(&verified.original)
-                        }) {
-                            open_browser = false;
-                            s.desired = false;
-                            s.status = "Список серверов изменился. Повторите подключение.".into();
-                            continue;
-                        }
-                        if let Some(copy) = verified.copy {
-                            subscription::select_local_profile(&mut s.config, copy);
-                            s.event(
-                                "Проверенный вариант выбран отдельно. Исходный профиль сохранён.",
-                            );
-                        } else {
-                            s.config.primary = Some(verified.original.id);
-                        }
-                        server = s
-                            .config
-                            .servers
-                            .iter()
-                            .find(|p| Some(p.id) == s.config.primary)
-                            .expect("local profile selected above")
-                            .clone();
+                    };
+                    if !still_selected || !core.alive() {
+                        core.stop().await;
+                        continue;
                     }
+                    manual_retry = None;
+                    let changed = open_browser || cfg.verified.get(&server.id) != Some(&verified);
                     let generation = route_tx.borrow().generation + 1;
                     route_tx.send_replace(Route {
                         endpoint: Some(core.endpoint.clone()),
@@ -800,33 +771,41 @@ pub(crate) async fn run_with_browser(
                     });
                     {
                         let mut s = state.lock().unwrap();
+                        s.config.verified.insert(server.id, verified);
                         s.current = Some(server.id);
                         s.core = Some(core.kind);
                         s.last_switch = Some(now);
-                        s.status = connection_status(false).into();
+                        s.status = if open_browser {
+                            "Проверка соединения браузера…"
+                        } else {
+                            connection_status(false)
+                        }
+                        .into();
                         s.quality.entry(server.id).or_default().record_probe(
                             Ok(measurement),
                             now,
                             &cfg.settings,
                         );
-                        s.event(connection_status(false));
+                        if !open_browser {
+                            s.event(connection_status(false));
+                        }
                     }
                     active = Some((server, core));
-                    if new_selection {
+                    if changed {
                         save(&state, &dir);
                     }
                     next_active = Instant::now() + Duration::from_secs(cfg.settings.interval_secs);
                     if let Some((_, j)) = active_probe.take() {
                         j.abort();
                     }
-                    if std::mem::take(&mut open_browser)
-                        && launch_browser(&cfg.settings, &dir, ports).is_err()
-                    {
-                        event(&state, "Не удалось открыть браузер автоматически");
-                    }
-                    // The configuration snapshot above still references the original profile.
-                    if new_selection {
-                        continue;
+                    if std::mem::take(&mut open_browser) {
+                        if let Some((_, task)) = browser_check.take() {
+                            task.abort();
+                        }
+                        browser_check = Some((
+                            generation,
+                            verify_browser(ports.socks, cfg.settings.clone()),
+                        ));
                     }
                 }
                 failed => {
@@ -919,48 +898,17 @@ pub(crate) async fn run_with_browser(
                         let settings = cfg.settings.clone();
                         let manual = cfg.mode == Mode::Manual;
                         let target = server.clone();
-                        let compatible =
-                            manual && compatibility.is_some_and(|(id, _)| id == server.id);
-                        let others = if compatible && compatibility == Some((server.id, true)) {
-                            health::compatibility::other_peers(&server, &cfg.servers)
-                        } else {
-                            Vec::new()
-                        };
-                        let address = if compatible {
-                            cfg.subscriptions
-                                .iter()
-                                .find(|sub| Some(sub.id) == server.source)
-                                .map(|sub| sub.url.clone())
-                        } else {
-                            None
-                        };
+                        let plan = health::compatibility::Plan::new(&cfg, manual);
                         let limiter = limiter.clone();
                         switching = Some((
                             server,
                             tokio::spawn(async move {
-                                if compatible {
-                                    return health::compatibility::search(
-                                        &paths,
-                                        &target,
-                                        &settings,
-                                        address.as_deref(),
-                                        others,
-                                        limiter,
-                                    )
-                                    .await;
-                                }
                                 let _permit = limiter.acquire_owned().await?;
-                                health::start_probed(&paths, &target, &settings, manual)
-                                    .await
-                                    .map(|(core, ms)| (core, ms, None))
+                                plan.connect(&paths, &target, &settings).await
                             }),
                         ));
-                        state.lock().unwrap().status = if compatible {
-                            "Проверка вариантов подключения…"
-                        } else {
-                            "Подключение и проверка доступа в интернет…"
-                        }
-                        .into();
+                        state.lock().unwrap().status =
+                            "Подключение и проверка доступа в интернет…".into();
                     } else {
                         state.lock().unwrap().status = "Ожидание повторного подключения".into();
                     }
@@ -971,7 +919,7 @@ pub(crate) async fn run_with_browser(
             }
         }
         if let Some((server, core)) = active.as_ref() {
-            if active_probe.is_none() && Instant::now() >= next_active {
+            if browser_check.is_none() && active_probe.is_none() && Instant::now() >= next_active {
                 let kind = core.kind;
                 let ep = core.endpoint.clone();
                 let faults = core.faults.clone();
@@ -994,6 +942,61 @@ pub(crate) async fn run_with_browser(
             }
         }
         let current_generation = route_tx.borrow().generation;
+        if browser_check
+            .as_ref()
+            .is_some_and(|(generation, _)| *generation != current_generation)
+        {
+            if let Some((_, task)) = browser_check.take() {
+                task.abort();
+            }
+        }
+        if browser_check
+            .as_ref()
+            .is_some_and(|(_, job)| job.is_finished())
+        {
+            let (_, task) = browser_check.take().unwrap();
+            let result = task
+                .await
+                .unwrap_or_else(|_| Err("Проверка браузера прервана".into()));
+            if let Some((server, core)) = active.as_mut() {
+                let mut s = state.lock().unwrap();
+                if s.desired
+                    && s.current == Some(server.id)
+                    && (s.config.mode != Mode::Manual || s.config.primary == Some(server.id))
+                    && core.alive()
+                {
+                    match result {
+                        Ok(_) => {
+                            s.status = connection_status(false).into();
+                            s.event(connection_status(false));
+                            drop(s);
+                            if launch_browser(&cfg.settings, &dir, ports).is_err() {
+                                event(&state, "Браузер не запущен. Проверьте путь к EXE");
+                            }
+                        }
+                        Err(reason) => {
+                            s.status = "Не удалось проверить соединение браузера".into();
+                            let error = format!("SOCKS5 браузера · {reason}");
+                            s.quality.entry(server.id).or_default().record_probe(
+                                Err(error.clone()),
+                                now,
+                                &cfg.settings,
+                            );
+                            s.event(&error);
+                            close_route(&route_tx);
+                            s.current = None;
+                            s.core = None;
+                            s.last_switch = None;
+                            s.desired = false;
+                            if let Some((_, task)) = active_probe.take() {
+                                task.abort();
+                            }
+                            active.take();
+                        }
+                    }
+                }
+            }
+        }
         if current_generation != ip_generation {
             ip_generation = current_generation;
             abort(&mut ip_probe);
@@ -1036,12 +1039,14 @@ pub(crate) async fn run_with_browser(
                 })
                 .cloned()
                 .collect::<Vec<_>>();
+            let explicit = force_all;
             force_all = false;
             next_check = Instant::now() + Duration::from_secs(cfg.settings.interval_secs);
             if !servers.is_empty() {
                 state.lock().unwrap().pending_checks = servers.iter().map(|s| s.id).collect();
                 round = Some(tokio::spawn(health::round(
                     paths.clone(),
+                    health::compatibility::Plan::new(&cfg, explicit),
                     servers,
                     cfg.settings.clone(),
                     limiter.clone(),
@@ -1051,6 +1056,9 @@ pub(crate) async fn run_with_browser(
                 state.lock().unwrap().probing = true;
             }
         }
+    }
+    if let Some((_, task)) = browser_check.take() {
+        task.abort();
     }
     close_route(&route_tx);
     abort(&mut round);

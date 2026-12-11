@@ -35,7 +35,11 @@ enum ExpectedResponse {
 }
 
 pub type Measurement = std::result::Result<f64, String>;
-pub type Sample = (Uuid, Measurement, u64);
+pub type Sample = (
+    Uuid,
+    std::result::Result<(f64, crate::model::VerifiedRoute), String>,
+    u64,
+);
 
 async fn connect_verified(
     kind: CoreKind,
@@ -88,7 +92,7 @@ async fn retry_addresses(
     server: &Server,
     settings: &Settings,
     addresses: &[std::net::IpAddr],
-) -> Option<(Core, f64)> {
+) -> Option<(Core, f64, Option<std::net::IpAddr>)> {
     if addresses.len() < 2 || !can_retry_addresses(server, settings) {
         return None;
     }
@@ -104,7 +108,7 @@ async fn retry_addresses(
             )
             .await
             {
-                return Some(verified);
+                return Some((verified.0, verified.1, Some(ip)));
             }
         }
     }
@@ -127,13 +131,13 @@ pub async fn start_probed(
     }
     if manual && can_retry_addresses(server, settings) {
         let addresses = peer_addresses(server).await;
-        if let Ok(Some(verified)) = tokio::time::timeout(
+        if let Ok(Some((core, ms, _))) = tokio::time::timeout(
             Duration::from_secs(15),
             retry_addresses(&candidates, server, settings, &addresses),
         )
         .await
         {
-            return Ok(verified);
+            return Ok((core, ms));
         }
     }
     let peer = peer_diagnostic(server, settings).await;
@@ -477,25 +481,28 @@ pub fn short_reason(reason: &str) -> &'static str {
 }
 
 /// Samples are delivered incrementally, not after the slowest server finishes.
-pub async fn round(
+pub(crate) async fn round(
     paths: CorePaths,
+    plan: compatibility::Plan,
     servers: Vec<Server>,
     settings: Settings,
     limiter: Arc<Semaphore>,
     tx: mpsc::Sender<(u64, Sample)>,
     epoch: u64,
 ) {
+    let plan = Arc::new(plan);
     let concurrency = settings.concurrency;
     stream::iter(servers.into_iter().map(|s| {
         let paths = paths.clone();
+        let plan = plan.clone();
         let settings = settings.clone();
         let limiter = limiter.clone();
         async move {
             let _permit = limiter.acquire_owned().await.ok();
             let work = async {
-                let (mut core, result) = start_probed(&paths, &s, &settings, false).await?;
+                let (mut core, result, route) = plan.connect(&paths, &s, &settings).await?;
                 core.stop().await;
-                Ok::<_, anyhow::Error>(result)
+                Ok::<_, anyhow::Error>((result, route))
             };
             let budget = Duration::from_secs(4 * settings.timeout_secs + 38);
             let result = match tokio::time::timeout(budget, work).await {

@@ -571,3 +571,39 @@ fn clash_websocket_preserves_ipv6_headers_path_and_alpn() {
     assert_eq!(s.path, "/ws?q=+%20");
     assert_eq!(s.alpn, ["http/1.1"]);
 }
+
+#[test]
+fn legacy_verified_copy_rejoins_its_original_server_without_losing_subscription() {
+    use vless_chrome_client::subscription::normalize_saved_profiles;
+    let mut c = Config::default();
+    let source = Some(Uuid::new_v4());
+    merge(&mut c, parse(URI).unwrap(), source);
+    let original = c.servers[0].id;
+    let mut copy = parse_link(&URI.replace("sni=example.com", "fp=qq&sni=front.example")).unwrap();
+    copy.custom_name = Some(format!("{} · Clash.Meta", c.servers[0].label()));
+    c.primary = Some(copy.id);
+    c.servers.push(copy.clone());
+    let mut legacy = serde_json::to_value(&c).unwrap();
+    legacy.as_object_mut().unwrap().remove("verified");
+    let mut recovered: Config = serde_json::from_value(legacy).unwrap();
+    normalize_saved_profiles(&mut recovered);
+    assert_eq!(recovered.servers.len(), 1);
+    assert_eq!(recovered.servers[0].source, source);
+    assert_eq!(recovered.primary, Some(original));
+    assert!(recovered.verified[&original]
+        .profile
+        .as_ref()
+        .unwrap()
+        .same_endpoint(&copy));
+    merge(&mut recovered, parse(URI).unwrap(), source);
+    assert_eq!(recovered.verified.len(), 1);
+    let replacement = URI.replace("000000000001", "000000000002");
+    merge(&mut recovered, parse(&replacement).unwrap(), source);
+    assert!(recovered.verified.is_empty());
+    assert_eq!(recovered.primary, Some(recovered.servers[0].id));
+    // Never choose between two identical subscriptions by a label alone.
+    merge(&mut c, parse(URI).unwrap(), Some(Uuid::new_v4()));
+    normalize_saved_profiles(&mut c);
+    assert!(c.verified.is_empty());
+    assert!(c.servers.iter().any(|p| p.id == copy.id));
+}

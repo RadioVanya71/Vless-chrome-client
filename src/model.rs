@@ -50,6 +50,16 @@ fn no_encryption() -> String {
 }
 
 impl Server {
+    pub fn same_peer(&self, other: &Server) -> bool {
+        self.host == other.host
+            && self.port == other.port
+            && self.transport == other.transport
+            && self.security == other.security
+            && self.flow == other.flow
+            && self.encryption == other.encryption
+            && self.mldsa65_verify == other.mldsa65_verify
+    }
+
     // Keep an omitted URI fingerprint distinct from an explicit provider choice.
     // Old saved profiles keep their original value until the next import.
     pub fn sing_box_fingerprint(&self) -> &str {
@@ -228,6 +238,7 @@ pub struct Settings {
     pub timeout_secs: u64,
     pub subscription_hours: u64,
     pub launch_chrome: bool,
+    pub allow_chrome_tls: bool,
     pub probe_url: String,
     pub check_page: bool,
     pub chrome_path: String,
@@ -253,6 +264,7 @@ impl Default for Settings {
             timeout_secs: 8,
             subscription_hours: 24,
             launch_chrome: false,
+            allow_chrome_tls: false,
             probe_url: crate::health::DEFAULT_PROBE.into(),
             check_page: false,
             chrome_path: String::new(),
@@ -281,11 +293,22 @@ pub struct UnavailableProfile {
     pub reason: String,
 }
 
+// A verified route belongs to a single provider record. The original
+// credentials stay intact. Never print the effective profile in diagnostics.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct VerifiedRoute {
+    pub profile: Option<Server>,
+    pub core: Option<crate::protocol::CoreKind>,
+    #[serde(skip)]
+    pub address: Option<std::net::IpAddr>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub version: u32,
     pub servers: Vec<Server>,
+    pub verified: HashMap<Uuid, VerifiedRoute>,
     pub unavailable_profiles: Vec<UnavailableProfile>,
     pub subscriptions: Vec<Subscription>,
     pub settings: Settings,
@@ -299,6 +322,7 @@ impl Default for Config {
         Self {
             version: 1,
             servers: vec![],
+            verified: HashMap::new(),
             unavailable_profiles: vec![],
             subscriptions: vec![],
             settings: Settings::default(),

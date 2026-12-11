@@ -202,6 +202,12 @@ pub(crate) fn report(s: &State, selected_only: bool) -> Value {
         }
         let mut row = profile_info(server);
         row["profile"] = json!(i + 1);
+        if let Some(route) = s.config.verified.get(&server.id) {
+            row["last_verified_core"] = json!(route.core.map(|kind| kind.label()));
+            if let Some(profile) = &route.profile {
+                row["verified_changes"] = json!(server.connection_differences(profile));
+            }
+        }
         if let Some(q) = s.quality.get(&server.id) {
             row["https_ms"] = json!(q.current_ms);
             row["error_rate"] = json!(q.error_rate());

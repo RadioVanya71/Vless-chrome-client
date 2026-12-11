@@ -645,6 +645,68 @@ pub fn select_local_profile(config: &mut Config, mut server: Server) {
     config.mode = crate::model::Mode::Manual;
 }
 
+// 0.2.7 wrote generated copies as local records with an exact label suffix.
+// Only recover a link if the peer and original label identify one record.
+fn link_legacy_copies(c: &mut Config) {
+    let mut links = vec![];
+    for copy in &c.servers {
+        if copy.source.is_some() || copy.auto {
+            continue;
+        }
+        let Some(label) = copy.custom_name.as_deref() else {
+            continue;
+        };
+        let original = if let Some(name) = label.strip_suffix(" · Clash.Meta") {
+            name
+        } else if let Some(name) = label.strip_suffix(" · TLS Chrome") {
+            if copy.fingerprint != "chrome" {
+                continue;
+            }
+            name
+        } else {
+            continue;
+        };
+        let mut matches = c.servers.iter().filter(|s| {
+            s.source.is_some()
+                && s.label() == original
+                && s.same_peer(copy)
+                && (s.name == copy.name || (s.user == copy.user && s.sni == copy.sni))
+        });
+        let Some(parent) = matches.next() else {
+            continue;
+        };
+        if matches.next().is_none() {
+            links.push((copy.id, parent.id, copy.clone()));
+        }
+    }
+    for (old, id, mut profile) in links {
+        // Prefer the previously selected variant if several variants exist.
+        if c.primary == Some(old) || !c.verified.contains_key(&id) {
+            profile.id = id;
+            profile.custom_name = None;
+            c.verified.insert(
+                id,
+                crate::model::VerifiedRoute {
+                    profile: Some(profile),
+                    ..Default::default()
+                },
+            );
+        }
+        if c.primary == Some(old) {
+            c.primary = Some(id);
+        }
+        c.servers.retain(|s| s.id != old);
+    }
+}
+
+pub(crate) fn prune_verified(c: &mut Config) {
+    c.verified.retain(|id, route| {
+        c.servers
+            .iter()
+            .any(|s| s.id == *id && route.profile.as_ref().is_none_or(|p| s.same_peer(p)))
+    });
+}
+
 pub fn normalize_saved_profiles(c: &mut Config) {
     for server in &mut c.servers {
         if server.early_data == 0 {
@@ -671,6 +733,8 @@ pub fn normalize_saved_profiles(c: &mut Config) {
                 false
             }
         });
+    link_legacy_copies(c);
+    prune_verified(c);
 }
 pub struct ImportReport {
     pub servers: Vec<Server>,
@@ -824,7 +888,7 @@ pub async fn download_manual(address: &str) -> Result<ImportReport> {
     download_profiles(address, None).await
 }
 
-// Explicit compatibility check only. No device ID, alternate provider, or
+// Same-provider format negotiation. No device ID, alternate provider, or
 // query parameter added to the user's subscription URL.
 pub(crate) async fn download_meta(
     address: &str,
@@ -1070,6 +1134,7 @@ pub fn merge_import(c: &mut Config, report: ImportReport, source: Option<Uuid>) 
     } else if !c.servers.iter().any(|s| Some(s.id) == c.primary) {
         c.primary = None;
     }
+    prune_verified(c);
     if first_import {
         c.primary = c.servers.first().map(|s| s.id);
     }
