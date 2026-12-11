@@ -227,8 +227,7 @@ pub(crate) fn report(s: &State, selected_only: bool) -> Value {
         .map(|v| &v.checks);
     json!({
         "version":env!("CARGO_PKG_VERSION"), "platform":std::env::consts::OS,
-        "core":s.active_core_label(), "core_choice":s.config.settings.core,
-        "local_socks_https_ms":s.neko_ms,
+        "core":s.core.map(|c| c.label()), "core_choice":s.config.settings.core,
         "active_profile":index(s.current), "primary_profile":index(s.config.primary),
         "connection_requested":s.desired, "mode":s.config.mode,
         "sing_box_ready":s.cores[0], "xray_ready":s.cores[1],

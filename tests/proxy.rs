@@ -8,15 +8,6 @@ use vless_chrome_client::{
     proxy::{self, Endpoint, Route},
     traffic::Traffic,
 };
-#[test]
-fn local_upstream_rejects_all_gateway_ports() {
-    let ports = proxy::Ports::default();
-    for port in ports.all().into_iter().chain([0, 443, 1023]) {
-        assert!(Endpoint::local(port, ports).is_err());
-    }
-    assert!(Endpoint::local(2080, ports).is_ok());
-}
-
 #[tokio::test]
 async fn credentialed_core_cannot_downgrade_to_no_auth() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

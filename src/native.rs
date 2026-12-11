@@ -55,7 +55,7 @@ impl Reply {
                     .take(100)
                     .collect()
             }),
-            core: state.active_core_label(),
+            core: state.core.map(|core| core.label()),
             ports: state.active_ports,
             rules: state.config.rules.clone(),
         }

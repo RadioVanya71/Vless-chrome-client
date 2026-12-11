@@ -295,7 +295,7 @@ impl App {
                     .desired_width(f32::INFINITY)
                     .hint_text(tr(ui.ctx(), "Вставьте ссылку или содержимое подписки")),
             );
-            muted(ui, "В NekoBox выделите один рабочий сервер и нажмите Ctrl+C. Щёлкните в поле выше, нажмите Ctrl+V и выберите «Импортировать и подключить». Сервер сохранится отдельно.");
+            muted(ui, "Для подключения к одному серверу вставьте ссылку VLESS или профиль sing-box. Подписки обновляются отдельно.");
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(
@@ -506,9 +506,7 @@ impl eframe::App for App {
                     .auto_shrink([false, false])
                     .show(ui, |ui| match self.page {
                         Page::Connection => {
-                            if let Some(page) =
-                                connection(ui, &mut s, &mut cmds, &mut self.neko_port)
-                            {
+                            if let Some(page) = connection(ui, &mut s, &mut cmds) {
                                 self.page = page;
                             }
                         }
@@ -683,12 +681,7 @@ fn setup_action(s: &State) -> Option<(Page, &'static str)> {
     }
 }
 
-fn connection(
-    ui: &mut egui::Ui,
-    s: &mut State,
-    cmds: &mut Vec<Command>,
-    neko_port: &mut u16,
-) -> Option<Page> {
+fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Option<Page> {
     page_title(
         ui,
         "Подключение",
@@ -698,23 +691,16 @@ fn connection(
     let selected = s
         .current
         .or(s.config.primary)
-        .filter(|_| s.neko_port.is_none())
         .and_then(|id| s.config.servers.iter().find(|server| server.id == id));
     let subscription = selected.and_then(|server| server.source);
     let selected_id = selected.map(|server| server.id);
-    let local_label = s
-        .neko_port
-        .map(|port| format!("NekoBox · 127.0.0.1:{port}"));
-    let label = local_label.as_deref().unwrap_or_else(|| {
-        selected.map_or("Сервер не выбран", |server| server.label())
-    });
+    let label = selected.map_or("Сервер не выбран", |server| server.label());
     card(ui, HERO, |ui| {
         let confirmed = s
             .current
             .and_then(|id| s.quality.get(&id))
-            .and_then(|q| q.current_ms)
-            .or(s.neko_ms);
-        let color = if s.route_active() && confirmed.is_some() {
+            .and_then(|q| q.current_ms);
+        let color = if s.current.is_some() && confirmed.is_some() {
             GOOD
         } else if s.desired {
             WARN
@@ -730,7 +716,7 @@ fn connection(
             );
         });
         ui.label(RichText::new(tr(ui.ctx(), label)).size(28.0).strong());
-        if s.config.servers.is_empty() && s.neko_port.is_none() {
+        if s.config.servers.is_empty() {
             muted(
                 ui,
                 "Добавьте подписку или ссылку на сервер, чтобы подключиться.",
@@ -754,7 +740,7 @@ fn connection(
             }
             let chrome = egui::Button::new(s.config.settings.browser.label())
                 .min_size(egui::vec2(144.0, 40.0));
-            if ui.add_enabled(s.route_active(), chrome).clicked() {
+            if ui.add_enabled(s.current.is_some(), chrome).clicked() {
                 cmds.push(Command::Chrome);
             }
             if let Some(id) = subscription {
@@ -770,8 +756,13 @@ fn connection(
             }
         });
         ui.add_space(6.0);
+        let quality = s.current.and_then(|id| s.quality.get(&id));
         ui.columns(2, |columns| {
-            metric(&mut columns[0], "Задержка", ms(confirmed));
+            metric(
+                &mut columns[0],
+                "Задержка",
+                ms(quality.and_then(|q| q.current_ms)),
+            );
             metric(
                 &mut columns[1],
                 "Подключён с",
@@ -784,9 +775,6 @@ fn connection(
                 .and_then(|q| q.last_error.as_deref())
             {
                 ui.colored_label(tone(ui.ctx(), WARN), error);
-                if ui.link(tr(ui.ctx(), "Сравнить с NekoBox")).clicked() {
-                    destination = Some(Page::Journal);
-                }
                 if ui
                     .link(tr(ui.ctx(), "Настроить адрес HTTPS-проверки"))
                     .clicked()
@@ -800,12 +788,8 @@ fn connection(
                 ui,
                 format!(
                     "Ядро {}",
-                    if s.neko_port.is_some() {
-                        "NekoBox SOCKS5"
-                    } else {
-                        s.active_core_label()
-                            .unwrap_or(s.config.settings.core.label())
-                    }
+                    s.core
+                        .map_or(s.config.settings.core.label(), |core| core.label())
                 ),
             );
             muted(
@@ -817,7 +801,7 @@ fn connection(
             );
             if ui
                 .add_enabled(
-                    s.route_active() && !s.checking_ip,
+                    s.current.is_some() && !s.checking_ip,
                     egui::Button::new(tr(ui.ctx(), "Проверить IP")),
                 )
                 .clicked()
@@ -832,47 +816,22 @@ fn connection(
     if subscription.is_some() {
         refresh_feedback(ui, s);
     }
-    if !s.desired || s.neko_port.is_some() {
-        card(ui, SURFACE, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if s.neko_port.is_none() {
-                    if ui
-                        .add_enabled(s.proxy_ready, action(ui, "Подключить через NekoBox"))
-                        .clicked()
-                    {
-                        cmds.push(Command::UseNeko(*neko_port));
-                    }
-                    ui.label("SOCKS5  127.0.0.1");
-                    ui.add(egui::DragValue::new(neko_port).range(1024..=65535));
-                }
-            });
-            muted(ui, "Оставьте сервер в NekoBox включённым. Он управляет выходом в интернет. После проверки HTTPS нажмите кнопку браузера.");
-            if !s.desired
-                && ui
-                    .link(tr(ui.ctx(), "Перенести сервер и работать без NekoBox"))
-                    .clicked()
-            {
-                destination = Some(Page::Subscriptions);
+    card(ui, SURFACE, |ui| {
+        ui.label(
+            RichText::new(tr(ui.ctx(), "Режим работы"))
+                .size(18.0)
+                .strong(),
+        );
+        let old = s.config.mode;
+        ui.horizontal_wrapped(|ui| {
+            for mode in [Mode::Manual, Mode::Automatic, Mode::Backup] {
+                ui.selectable_value(&mut s.config.mode, mode, tr(ui.ctx(), mode.label()));
             }
         });
-    }
-    if s.neko_port.is_none() {
-        card(ui, SURFACE, |ui| {
-            ui.label(
-                RichText::new(tr(ui.ctx(), "Режим работы"))
-                    .size(18.0)
-                    .strong(),
-            );
-            let old = s.config.mode;
-            ui.horizontal_wrapped(|ui| {
-                for mode in [Mode::Manual, Mode::Automatic, Mode::Backup] {
-                    ui.selectable_value(&mut s.config.mode, mode, tr(ui.ctx(), mode.label()));
-                }
-            });
-            if old != s.config.mode {
-                cmds.push(Command::Save);
-            }
-            muted(
+        if old != s.config.mode {
+            cmds.push(Command::Save);
+        }
+        muted(
             ui,
             match s.config.mode {
                 Mode::Manual => {
@@ -884,8 +843,7 @@ fn connection(
                 }
             },
         );
-        });
-    }
+    });
     if let Some(ports) = s.active_ports {
         card(ui, SURFACE, |ui| {
             ui.label(

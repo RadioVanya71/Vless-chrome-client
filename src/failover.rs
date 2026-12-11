@@ -1,5 +1,4 @@
 //! One async owner of cores, probes and subscription updates. UI never blocks on network I/O.
-mod local;
 use crate::{
     chrome, config, health,
     http_proxy::{self, Gateway, Policy},
@@ -26,7 +25,6 @@ use uuid::Uuid;
 pub type Shared = Arc<Mutex<State>>;
 pub enum Command {
     Connect,
-    UseNeko(u16),
     Disconnect,
     CheckAll,
     CompareLocal(u16),
@@ -223,17 +221,7 @@ fn apply_imports(state: &mut State, results: Vec<ImportResult>, manual: bool) ->
     state.pending_checks.retain(|id| server_ids.contains(id));
     pending != state.pending_checks.len()
 }
-pub async fn run(state: Shared, rx: mpsc::Receiver<Command>, dir: PathBuf, path: PathBuf) {
-    run_with_local_client(state, rx, dir, path, reqwest::Client::builder).await;
-}
-
-pub(crate) async fn run_with_local_client(
-    state: Shared,
-    mut rx: mpsc::Receiver<Command>,
-    dir: PathBuf,
-    path: PathBuf,
-    local_client: fn() -> reqwest::ClientBuilder,
-) {
+pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, path: PathBuf) {
     let (ports, rules) = {
         let s = state.lock().unwrap();
         (s.config.settings.ports, s.config.rules.clone())
@@ -279,7 +267,6 @@ pub(crate) async fn run_with_local_client(
         )
     };
     let mut active: Option<(Server, Core)> = None;
-    let mut local_proxy: Option<local::LocalProxy> = None;
     let mut switching: Option<(Server, Connection)> = None;
     let mut round: Option<JoinHandle<()>> = None;
     let mut importer: Option<Import> = None;
@@ -303,33 +290,7 @@ pub(crate) async fn run_with_local_client(
         let cmd = tokio::select! {c=rx.recv()=>Some(c.unwrap_or(Command::Shutdown)),_=ticker.tick()=>None};
         match cmd {
             Some(Command::Shutdown) => break,
-            Some(Command::UseNeko(port)) => {
-                let mut s = state.lock().unwrap();
-                if s.desired || !s.proxy_ready || active.is_some() || switching.is_some() {
-                    s.event("Для смены маршрута сначала отключитесь");
-                } else {
-                    match proxy::Endpoint::local(port, ports) {
-                        Err(error) => s.status = error.to_string(),
-                        Ok(endpoint) => {
-                            abort(&mut round);
-                            epoch += 1;
-                            force_all = false;
-                            s.probing = false;
-                            s.pending_checks.clear();
-                            if let Some((_, _, task)) = comparison.take() {
-                                task.abort();
-                                s.comparing = false;
-                            }
-                            local_proxy = Some(local::LocalProxy::new(endpoint));
-                            s.neko_port = Some(port);
-                            s.neko_ms = None;
-                            s.desired = true;
-                            s.status = "Проверяем HTTPS через NekoBox…".into();
-                        }
-                    }
-                }
-            }
-            Some(Command::Connect) if local_proxy.is_none() => {
+            Some(Command::Connect) => {
                 manual_retry = None;
                 let mut s = state.lock().unwrap();
                 if !s.proxy_ready {
@@ -343,7 +304,6 @@ pub(crate) async fn run_with_local_client(
                 }
             }
             Some(Command::Disconnect) => {
-                local_proxy = None;
                 if let Some((_, _, task)) = comparison.take() {
                     task.abort();
                     state.lock().unwrap().comparing = false;
@@ -364,9 +324,6 @@ pub(crate) async fn run_with_local_client(
                 }
                 let mut s = state.lock().unwrap();
                 s.desired = false;
-                s.neko_port = None;
-                s.neko_ms = None;
-                s.last_switch = None;
                 s.current = None;
                 s.core = None;
                 s.probing = false;
@@ -411,16 +368,8 @@ pub(crate) async fn run_with_local_client(
                 }
             }
             Some(Command::CheckIp) if ip_probe.is_none() => {
-                let endpoint = active
-                    .as_ref()
-                    .map(|(_, core)| core.endpoint.clone())
-                    .or_else(|| {
-                        local_proxy
-                            .as_ref()
-                            .filter(|_| state.lock().unwrap().neko_ms.is_some())
-                            .map(|local| local.endpoint.clone())
-                    });
-                if let Some(endpoint) = endpoint {
+                if let Some((_, core)) = active.as_ref() {
+                    let endpoint = core.endpoint.clone();
                     let settings = state.lock().unwrap().config.settings.clone();
                     ip_generation = route_tx.borrow().generation;
                     let limiter = limiter.clone();
@@ -463,13 +412,7 @@ pub(crate) async fn run_with_local_client(
                         s.comparing = false;
                         s.probing = false;
                         s.pending_checks.clear();
-                        if let Some(local) = &mut local_proxy {
-                            close_route(&route_tx);
-                            *local = local::LocalProxy::new(local.endpoint.clone());
-                            s.neko_ms = None;
-                            s.last_switch = None;
-                            s.status = "Проверяем HTTPS через NekoBox…".into();
-                        } else if s.desired {
+                        if s.desired {
                             s.status = "Проверяем новый HTTPS-адрес…".into();
                         }
                         unverified
@@ -500,7 +443,7 @@ pub(crate) async fn run_with_local_client(
             }
             Some(Command::Chrome) => {
                 let c = state.lock().unwrap().config.clone();
-                let connected = state.lock().unwrap().route_active();
+                let connected = state.lock().unwrap().current.is_some();
                 if connected {
                     if chrome::launch(&c.settings, &dir, ports).is_ok() {
                         chrome_started = true;
@@ -645,7 +588,7 @@ pub(crate) async fn run_with_local_client(
             }
         }
         let core_ok = paths.ready(cfg.settings.core);
-        if cfg.settings.core != previous_core && local_proxy.is_none() {
+        if cfg.settings.core != previous_core {
             previous_core = cfg.settings.core;
             close_route(&route_tx);
             abort(&mut round);
@@ -814,21 +757,7 @@ pub(crate) async fn run_with_local_client(
                 }
             }
         }
-        if let Some(local) = &mut local_proxy {
-            if !local.tick(&state, &route_tx, &limiter, local_client).await {
-                local_proxy = None;
-                chrome_started = false;
-            } else if cfg.settings.launch_chrome
-                && !chrome_started
-                && state.lock().unwrap().neko_ms.is_some()
-            {
-                chrome_started = true;
-                if chrome::launch(&cfg.settings, &dir, ports).is_err() {
-                    event(&state, "Не удалось открыть браузер автоматически");
-                }
-            }
-        }
-        let desired = local_proxy.is_none() && state.lock().unwrap().desired;
+        let desired = state.lock().unwrap().desired;
         if desired && core_ok && switching.is_none() {
             let mut core_exited = false;
             if let Some((server, core)) = active.as_mut() {
@@ -1021,8 +950,6 @@ pub(crate) async fn run_with_local_client(
     }
     let mut s = state.lock().unwrap();
     s.proxy_ready = false;
-    s.neko_port = None;
-    s.neko_ms = None;
     s.active_ports = None;
     s.traffic = Default::default();
 }

@@ -628,7 +628,6 @@ pub fn select_local_profile(config: &mut Config, mut server: Server) {
     } else {
         server.source = None;
         server.auto = false;
-        server.name = format!("NekoBox · {}", server.name);
         let id = server.id;
         config.servers.push(server);
         id

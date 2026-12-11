@@ -175,7 +175,7 @@ fn request_failure(err: &reqwest::Error) -> &'static str {
     "не получен ответ HTTPS через профиль"
 }
 
-pub(crate) async fn probe_with_client(
+async fn probe_with_client(
     ep: &Endpoint,
     s: &Settings,
     builder: reqwest::ClientBuilder,
@@ -465,11 +465,7 @@ mod tests {
         };
         use tokio::sync::watch;
         let xray = PathBuf::from(std::env::var_os("XRAY_BINARY").unwrap());
-        fn trusted() -> reqwest::ClientBuilder {
-            let pem = std::fs::read(std::env::var_os("VLESS_TEST_CA").unwrap()).unwrap();
-            reqwest::Client::builder()
-                .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
-        }
+        let pem = std::fs::read(std::env::var_os("VLESS_TEST_CA").unwrap()).unwrap();
         let settings = Settings {
             probe_url: std::env::var("VLESS_TEST_TARGET").unwrap(),
             ..Settings::default()
@@ -480,6 +476,10 @@ mod tests {
         for var in ["VLESS_TEST_URI", "VLESS_TEST_VISION_URI"] {
             let server = crate::subscription::parse_link(&std::env::var(var).unwrap()).unwrap();
             let mut core = Core::start(&xray, &server).await.unwrap();
+            let trusted = || {
+                reqwest::Client::builder()
+                    .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
+            };
             let failed = probe(&core.endpoint, &settings).await.unwrap_err();
             assert!(failed.to_string().contains("сертификат"), "{failed}");
             probe_with_client(&core.endpoint, &settings, trusted())
@@ -539,74 +539,8 @@ mod tests {
                     assert_eq!(check.result, "TLS сайта", "{}", check.route);
                     assert!(check.https_ms.is_none());
                 }
-                use crate::{
-                    failover::{self, Command},
-                    model::{Config, State},
-                };
-                let config = Config {
-                    settings: Settings {
-                        interval_secs: 5,
-                        ..settings.clone()
-                    },
-                    ..Config::default()
-                };
-                let state = Arc::new(std::sync::Mutex::new(State::new(config)));
-                let (tx, rx) = mpsc::channel(8);
-                let worker = tokio::spawn(failover::run_with_local_client(
-                    state.clone(),
-                    rx,
-                    std::env::temp_dir(),
-                    xray.clone(),
-                    trusted,
-                ));
-                let wait = |ready: fn(&State) -> bool| {
-                    let state = state.clone();
-                    async move {
-                        tokio::time::timeout(Duration::from_secs(20), async {
-                            while !ready(&state.lock().unwrap()) {
-                                tokio::time::sleep(Duration::from_millis(100)).await;
-                            }
-                        })
-                        .await
-                        .expect("timed out waiting for the local upstream");
-                    }
-                };
-                tx.send(Command::UseNeko(port)).await.unwrap();
-                wait(|s| s.neko_ms.is_some()).await;
-                {
-                    let s = state.lock().unwrap();
-                    assert_eq!(s.neko_port, Some(port));
-                    assert!(s.route_active() && s.current.is_none() && s.core.is_none());
-                    assert!(s.quality.is_empty());
-                }
-                let client = |scheme: &str, port: u16| {
-                    trusted()
-                        .no_proxy()
-                        .proxy(reqwest::Proxy::all(format!("{scheme}://127.0.0.1:{port}")).unwrap())
-                        .pool_max_idle_per_host(0)
-                        .timeout(Duration::from_secs(8))
-                        .build()
-                        .unwrap()
-                };
-                let socks = client("socks5h", settings.ports.socks);
-                let http = client("http", settings.ports.http);
-                for c in [&socks, &http] {
-                    assert_eq!(c.get(target.clone()).send().await.unwrap().status(), 204);
-                }
-                #[cfg(windows)]
-                crate::browser_fixture::verify_chrome_route("chrome-local-upstream").await;
-                tx.send(Command::Disconnect).await.unwrap();
-                wait(|s| !s.desired && !s.route_active()).await;
-                assert!(socks.get(target.clone()).send().await.is_err());
-                tx.send(Command::UseNeko(port)).await.unwrap();
-                wait(|s| s.neko_ms.is_some()).await;
                 stop.send(true).unwrap();
                 gateway.await.unwrap().unwrap();
-                wait(|s| !s.desired && !s.route_active()).await;
-                assert!(socks.get(target.clone()).send().await.is_err());
-                assert!(http.get(target.clone()).send().await.is_err());
-                tx.send(Command::Shutdown).await.unwrap();
-                worker.await.unwrap();
             }
             core.stop().await;
         }

@@ -425,8 +425,6 @@ pub struct State {
     pub refresh_feedback: Option<RefreshFeedback>,
     pub proxy_ready: bool,
     pub active_ports: Option<crate::proxy::Ports>,
-    pub neko_port: Option<u16>,
-    pub neko_ms: Option<f64>,
     pub core: Option<crate::protocol::CoreKind>,
     pub cores: [bool; 2],
     pub public_ip: Option<std::net::IpAddr>,
@@ -436,17 +434,6 @@ pub struct State {
     pub traffic: crate::traffic::Rates,
 }
 impl State {
-    pub fn route_active(&self) -> bool {
-        self.current.is_some() || self.neko_ms.is_some()
-    }
-    pub fn active_core_label(&self) -> Option<&'static str> {
-        if self.neko_ms.is_some() {
-            Some("NekoBox SOCKS5")
-        } else {
-            self.core.map(|c| c.label())
-        }
-    }
-
     pub fn new(config: Config) -> Self {
         Self {
             config,
@@ -463,8 +450,6 @@ impl State {
             refresh_feedback: None,
             proxy_ready: false,
             active_ports: None,
-            neko_port: None,
-            neko_ms: None,
             core: None,
             cores: [false; 2],
             public_ip: None,
