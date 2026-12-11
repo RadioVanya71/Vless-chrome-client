@@ -1,6 +1,6 @@
 [package]
 name = "vless-chrome-client"
-version = "0.2.5"
+version = "0.2.6"
 default-run = "vless-chrome-client"
 edition = "2021"
 rust-version = "1.100"
