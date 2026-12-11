@@ -37,8 +37,15 @@ pub(super) fn english(text: &str) -> &str {
         "Переключение только при отказе. Отметьте основной сервер и резервные." => "Choose the primary and backup servers for failover.",
         "Добавить сервер" => "Add server",
         "Импортировать и подключить" => "Import and connect",
-        "Чтобы перенести один сервер, вставьте его ссылку VLESS, Neko Link или экспорт sing-box из NekoBox. Клиент сохранит отдельный профиль и включит ручной режим." =>
-            "Paste a single VLESS link, Neko Link or sing-box export from NekoBox. This saves an independent profile and switches to manual mode.",
+        "В NekoBox выделите один рабочий сервер и нажмите Ctrl+C. Щёлкните в поле выше, нажмите Ctrl+V и выберите «Импортировать и подключить». Сервер сохранится отдельно." =>
+            "Select a working server in NekoBox and press Ctrl+C. Click the box above, press Ctrl+V and choose Import and connect. This saves a separate profile.",
+        "Подключить через NekoBox" => "Connect via NekoBox",
+        "Проверяем HTTPS через NekoBox…" => "Checking HTTPS through NekoBox…",
+        "NekoBox · HTTPS проверен" => "NekoBox · HTTPS verified",
+        "Нет HTTPS через NekoBox. Проверьте, что сервер запущен и порт совпадает." => "NekoBox HTTPS failed. Check the proxy is running on this port.",
+        "Оставьте сервер в NekoBox включённым. Он управляет выходом в интернет. После проверки HTTPS нажмите кнопку браузера." =>
+            "Keep the server running in NekoBox. Its routing rules apply. Open the browser after the HTTPS check passes.",
+        "Перенести сервер и работать без NekoBox" => "Import a server to run without NekoBox",
         "Выбрать сервер" => "Select server",
         "Выбрать серверы для авто" => "Enable servers for automatic selection",
         "Выбрать основной сервер" => "Select primary server",

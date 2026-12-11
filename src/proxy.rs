@@ -19,6 +19,19 @@ pub struct Endpoint {
     pub username: String,
     pub password: String,
 }
+impl Endpoint {
+    pub fn local(port: u16, ports: Ports) -> Result<Self> {
+        ensure!(
+            port >= 1024 && !ports.all().contains(&port),
+            "Укажите другой локальный порт NekoBox"
+        );
+        Ok(Self {
+            port,
+            username: String::new(),
+            password: String::new(),
+        })
+    }
+}
 #[derive(Clone, Default)]
 pub struct Route {
     pub endpoint: Option<Endpoint>,
@@ -63,10 +76,19 @@ impl Ports {
 }
 pub async fn authenticate(ep: &Endpoint) -> Result<TcpStream> {
     let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, ep.port)).await?;
-    s.write_all(&[5, 1, 2]).await?;
+    // Never offer unauthenticated access to a private, credentialed core.
+    let local = ep.username.is_empty() && ep.password.is_empty();
+    let method = if local { 0 } else { 2 };
+    s.write_all(&[5, 1, method]).await?;
     let mut reply = [0; 2];
     s.read_exact(&mut reply).await?;
-    ensure!(reply == [5, 2], "SOCKS authentication required");
+    ensure!(
+        reply == [5, method],
+        "Unexpected SOCKS authentication method"
+    );
+    if local {
+        return Ok(s);
+    }
     let u = ep.username.as_bytes();
     let p = ep.password.as_bytes();
     ensure!(u.len() <= 255 && p.len() <= 255, "Credentials too long");
