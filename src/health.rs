@@ -320,17 +320,38 @@ async fn check_targets(
     url: &str,
     backups: &[(&str, &str, ExpectedResponse)],
 ) -> Result<f64> {
-    let first = request(client, url, ExpectedResponse::NoContent).await;
-    let first_error = match first {
-        Err(error) if !backups.is_empty() => error,
-        result => return result,
-    };
-    let mut failures = vec![format!("Google: {first_error}")];
+    if backups.is_empty() {
+        return request(client, url, ExpectedResponse::NoContent).await;
+    }
+    // A black-holed primary must not use up the entire core deadline.
+    // Allow a quick success to avoid unnecessary requests, then race the
+    // remaining checks over the same authenticated SOCKS connection pool.
+    let first = request(client, url, ExpectedResponse::NoContent);
+    tokio::pin!(first);
+    let mut failures = Vec::new();
+    let mut primary_pending = true;
+    tokio::select! {
+        result = &mut first => match result {
+            Ok(ms) => return Ok(ms),
+            Err(error) => {
+                failures.push(format!("Google: {error}"));
+                primary_pending=false;
+            }
+        },
+        _ = tokio::time::sleep(Duration::from_millis(600)) => {}
+    }
     let mut requests = stream::FuturesUnordered::new();
     for &(name, url, expected) in backups {
         requests.push(async move { (name, request(client, url, expected).await) });
     }
-    while let Some((name, result)) = requests.next().await {
+    while primary_pending || !requests.is_empty() {
+        let (name, result) = tokio::select! {
+            result = &mut first, if primary_pending => {
+                primary_pending = false;
+                ("Google",result)
+            },
+            Some(backup) = requests.next(), if !requests.is_empty() => backup,
+        };
         match result {
             Ok(ms) => return Ok(ms),
             Err(error) => failures.push(format!("{name}: {error}")),
@@ -537,6 +558,7 @@ mod tests {
         };
         let target = url::Url::parse(&settings.probe_url).unwrap();
         let unavailable = target.join("/unavailable").unwrap();
+        let stalled = target.join("/stall").unwrap();
         let success = target.join("/success.txt").unwrap();
         for var in ["VLESS_TEST_URI", "VLESS_TEST_VISION_URI"] {
             let server = crate::subscription::parse_link(&std::env::var(var).unwrap()).unwrap();
@@ -558,6 +580,13 @@ mod tests {
             check_targets(&client, unavailable.as_str(), &backups)
                 .await
                 .expect("the text backup must also go through authenticated SOCKS");
+            tokio::time::timeout(
+                Duration::from_secs(4),
+                check_targets(&client, stalled.as_str(), &backups),
+            )
+            .await
+            .expect("a silent primary must leave time for a backup")
+            .expect("verified backup over the real VLESS tunnel");
             assert_eq!(peer_diagnostic(&server, &settings).await, "TCP доступен");
             if var == "VLESS_TEST_URI" {
                 let listener = proxy::bind_port(0).await.unwrap();
@@ -609,6 +638,33 @@ mod tests {
             }
             core.stop().await;
         }
+    }
+
+    #[tokio::test]
+    async fn stalled_primary_does_not_prevent_backup_or_override_custom_target() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stalled = format!("http://{}/", listener.local_addr().unwrap());
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let second = responder("204 No Content", "").await;
+        let backups = [("Cloudflare", second.as_str(), ExpectedResponse::NoContent)];
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            check_targets(&client, &stalled, &backups),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        // A custom primary must never send a fallback request.
+        assert!(tokio::time::timeout(
+            Duration::from_millis(800),
+            check_targets(&client, &stalled, &[])
+        )
+        .await
+        .is_err());
     }
 
     #[tokio::test]

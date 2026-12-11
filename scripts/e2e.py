@@ -36,6 +36,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif self.path == '/stall':
+            time.sleep(8)
+            self.close_connection = True
         elif self.path == '/unavailable':
             self.send_response(503)
             self.send_header('Content-Length', '0')
