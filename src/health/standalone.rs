@@ -113,7 +113,7 @@ async fn subscription_to_browser_without_external_proxy() {
             },
         ));
         tx.send(if recover {
-            Command::ConnectCompatible(id)
+            Command::ConnectCompatible(id, false)
         } else {
             Command::ConnectBrowser
         })
@@ -213,6 +213,53 @@ async fn chrome_retry_recovers_qq_rejection_without_editing_the_original() {
     assert_ne!(copy.id, original.id);
     assert_eq!(copy.connection_differences(&original), ["отпечаток TLS"]);
     assert!(copy.source.is_none() && !copy.auto);
+    probe(&verified.endpoint, &settings).await.unwrap();
+    verified.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/e2e.py"]
+async fn same_subscription_search_is_explicit_and_works_with_one_permit() {
+    let (uri, mut settings, path) = fixture();
+    settings.core = CoreChoice::Xray;
+    settings.concurrency = 1;
+    let mut paths = CorePaths::alongside_xray(path);
+    paths.verify().await;
+    let mut good = subscription::parse_link(&uri).unwrap();
+    good.source = Some(Uuid::new_v4());
+    let mut unavailable = good.clone();
+    unavailable.id = Uuid::new_v4();
+    unavailable.port = 1;
+    let limiter = Arc::new(Semaphore::new(1));
+    let only_selected = compatibility::search(
+        &paths,
+        &unavailable,
+        &settings,
+        None,
+        vec![],
+        limiter.clone(),
+    )
+    .await;
+    assert!(only_selected.is_err());
+    let peers = compatibility::other_peers(&unavailable, std::slice::from_ref(&good));
+    let (mut verified, _, result) = tokio::time::timeout(
+        Duration::from_secs(30),
+        compatibility::search(
+            &paths,
+            &unavailable,
+            &settings,
+            None,
+            peers,
+            limiter.clone(),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let result = result.unwrap();
+    assert_eq!(result.original.id, good.id);
+    assert!(result.copy.is_none());
+    assert_eq!(limiter.available_permits(), 1);
     probe(&verified.endpoint, &settings).await.unwrap();
     verified.stop().await;
 }

@@ -778,6 +778,29 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
                 selected.filter(|p| p.source.is_some() || p.fingerprint != "chrome")
             {
                 ui.add_space(4.0);
+                let key = ui.id().with(("compatibility-search", server.id));
+                let mut others = ui.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
+                if server.source.is_some()
+                    && s.config
+                        .servers
+                        .iter()
+                        .any(|p| p.source == server.source && p.id != server.id)
+                {
+                    if ui
+                        .checkbox(
+                            &mut others,
+                            tr(
+                                ui.ctx(),
+                                "При неудаче подключиться к другому серверу этой подписки",
+                            ),
+                        )
+                        .changed()
+                    {
+                        ui.data_mut(|data| data.insert_temp(key, others));
+                    }
+                } else {
+                    others = false;
+                }
                 if ui
                     .add_enabled(
                         s.proxy_ready && !s.importing,
@@ -785,7 +808,8 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
                     )
                     .clicked()
                 {
-                    cmds.push(Command::ConnectCompatible(server.id));
+                    cmds.push(Command::ConnectCompatible(server.id, others));
+                    ui.data_mut(|data| data.remove::<bool>(key));
                 }
                 muted(ui, match (server.source.is_some(),server.fingerprint=="chrome") {
                     (true,false) => "Для этого сервера проверим формат Clash.Meta у провайдера и при необходимости отпечаток TLS Chrome. Рабочий вариант сохраним отдельно.",

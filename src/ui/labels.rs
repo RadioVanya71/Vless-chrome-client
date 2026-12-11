@@ -12,6 +12,7 @@ pub(super) fn english(text: &str) -> &str {
         "Пока нет событий." => "No events yet.",
         "Подключить" => "Connect",
         "Подключить и открыть" => "Connect and open",
+        "При неудаче подключиться к другому серверу этой подписки" => "If needed, connect to another server in this subscription",
         "Подобрать подключение и открыть браузер" => "Try compatible settings and open browser",
         "Проверка вариантов подключения…" => "Checking connection options…",
         "Для этого сервера проверим формат Clash.Meta у провайдера и при необходимости отпечаток TLS Chrome. Рабочий вариант сохраним отдельно." => "Try the provider's Clash.Meta format for this server, then the Chrome TLS fingerprint if needed. Save a working variant separately.",

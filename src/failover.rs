@@ -26,7 +26,7 @@ pub type Shared = Arc<Mutex<State>>;
 pub enum Command {
     Connect,
     ConnectBrowser,
-    ConnectCompatible(Uuid),
+    ConnectCompatible(Uuid, bool),
     Disconnect,
     CheckAll,
     CompareLocal(u16),
@@ -41,7 +41,7 @@ pub enum Command {
 }
 type ImportResult = (Option<Subscription>, anyhow::Result<ImportReport>);
 type Import = JoinHandle<Vec<ImportResult>>;
-type Connection = JoinHandle<anyhow::Result<(Core, f64, Option<Server>)>>;
+type Connection = JoinHandle<anyhow::Result<(Core, f64, Option<health::compatibility::Verified>)>>;
 fn event(s: &Shared, text: &str) {
     s.lock().unwrap().event(text);
 }
@@ -306,11 +306,11 @@ pub(crate) async fn run_with_browser(
             Some(
                 connect @ (Command::Connect
                 | Command::ConnectBrowser
-                | Command::ConnectCompatible(_)),
+                | Command::ConnectCompatible(..)),
             ) => {
                 manual_retry = None;
                 let mut s = state.lock().unwrap();
-                if let Command::ConnectCompatible(id) = connect {
+                if let Command::ConnectCompatible(id, other_servers) = connect {
                     if s.desired
                         || s.current.is_some()
                         || s.importing
@@ -320,14 +320,21 @@ pub(crate) async fn run_with_browser(
                     {
                         continue;
                     }
-                    compatibility = Some(id);
+                    compatibility = Some((id, other_servers));
                 }
                 if !s.proxy_ready {
                     s.event("Проверьте порты прокси и перезапустите клиент");
                 } else if paths.ready(s.config.settings.core) {
+                    if compatibility.is_some() {
+                        abort(&mut round);
+                        force_all = false;
+                        epoch += 1;
+                        s.probing = false;
+                        s.pending_checks.clear();
+                    }
                     open_browser = matches!(
                         connect,
-                        Command::ConnectBrowser | Command::ConnectCompatible(_)
+                        Command::ConnectBrowser | Command::ConnectCompatible(..)
                     ) || s.config.settings.launch_chrome;
                     s.desired = true;
                     s.status = "Проверка подключения…".into();
@@ -760,7 +767,24 @@ pub(crate) async fn run_with_browser(
                             open_browser = false;
                             continue;
                         }
-                        subscription::select_local_profile(&mut s.config, verified);
+                        if !s.config.servers.iter().any(|old| {
+                            old.id == verified.original.id
+                                && old.source == server.source
+                                && old.same_endpoint(&verified.original)
+                        }) {
+                            open_browser = false;
+                            s.desired = false;
+                            s.status = "Список серверов изменился. Повторите подключение.".into();
+                            continue;
+                        }
+                        if let Some(copy) = verified.copy {
+                            subscription::select_local_profile(&mut s.config, copy);
+                            s.event(
+                                "Проверенный вариант выбран отдельно. Исходный профиль сохранён.",
+                            );
+                        } else {
+                            s.config.primary = Some(verified.original.id);
+                        }
                         server = s
                             .config
                             .servers
@@ -768,7 +792,6 @@ pub(crate) async fn run_with_browser(
                             .find(|p| Some(p.id) == s.config.primary)
                             .expect("local profile selected above")
                             .clone();
-                        s.event("Проверенный вариант выбран отдельно. Исходный профиль сохранён.");
                     }
                     let generation = route_tx.borrow().generation + 1;
                     route_tx.send_replace(Route {
@@ -896,7 +919,13 @@ pub(crate) async fn run_with_browser(
                         let settings = cfg.settings.clone();
                         let manual = cfg.mode == Mode::Manual;
                         let target = server.clone();
-                        let compatible = manual && compatibility == Some(server.id);
+                        let compatible =
+                            manual && compatibility.is_some_and(|(id, _)| id == server.id);
+                        let others = if compatible && compatibility == Some((server.id, true)) {
+                            health::compatibility::other_peers(&server, &cfg.servers)
+                        } else {
+                            Vec::new()
+                        };
                         let address = if compatible {
                             cfg.subscriptions
                                 .iter()
@@ -909,16 +938,18 @@ pub(crate) async fn run_with_browser(
                         switching = Some((
                             server,
                             tokio::spawn(async move {
-                                let _permit = limiter.acquire_owned().await?;
                                 if compatible {
-                                    return health::compatibility::connect(
+                                    return health::compatibility::search(
                                         &paths,
                                         &target,
                                         &settings,
                                         address.as_deref(),
+                                        others,
+                                        limiter,
                                     )
                                     .await;
                                 }
+                                let _permit = limiter.acquire_owned().await?;
                                 health::start_probed(&paths, &target, &settings, manual)
                                     .await
                                     .map(|(core, ms)| (core, ms, None))
