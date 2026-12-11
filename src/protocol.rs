@@ -343,41 +343,69 @@ pub fn command(path: &Path) -> Command {
     c
 }
 // Both pipes are drained, but only fixed diagnostic labels may reach the interface.
+pub(crate) const SIGNS: &[(&str, &str)] = &[
+    ("REALITY: received real certificate", REALITY_AUTH_ERROR),
+    ("REALITY: processed invalid connection", REALITY_AUTH_ERROR),
+    (
+        "REALITY: failed to get fingerprint",
+        REALITY_FINGERPRINT_ERROR,
+    ),
+    ("REALITY verification failed", REALITY_AUTH_ERROR),
+    ("reality verification failed", REALITY_AUTH_ERROR),
+    ("x509:", TLS_CERTIFICATE_ERROR),
+    (
+        "found outer tls version",
+        "TLS до сервера: для Vision нужен TLS 1.3",
+    ),
+    (
+        "tls: handshake failure",
+        "TLS до сервера: рукопожатие отклонено",
+    ),
+    (
+        "tls: protocol version not supported",
+        "TLS до сервера: версия TLS отклонена",
+    ),
+    (
+        "unexpected response version",
+        "VLESS: узел ответил другим протоколом или версией",
+    ),
+    (
+        "failed to decode response header addons",
+        "VLESS: повреждены параметры ответа",
+    ),
+    (
+        "failed to read response version",
+        "VLESS: нет первого байта ответа",
+    ),
+    (
+        "failed to decode response header",
+        "VLESS: не получен корректный ответ сервера",
+    ),
+    ("invalid response version", "VLESS: неверная версия ответа"),
+    ("unknown uTLS fingerprint", "Неподдерживаемый отпечаток TLS"),
+    ("bad handshake", "Транспорт: сервер отклонил рукопожатие"),
+    ("websocket: bad status", "WebSocket: сервер отклонил запрос"),
+    ("actively refused", "TCP: сервер отклонил соединение"),
+    ("connection refused", "TCP: сервер отклонил соединение"),
+    (
+        "forcibly closed by the remote host",
+        "TCP: соединение сброшено",
+    ),
+    ("connection reset by peer", "TCP: соединение сброшено"),
+    (
+        "forbidden by its access permissions",
+        "TCP: Windows запретила соединение",
+    ),
+    ("network is unreachable", "TCP: сеть недоступна"),
+    ("no such host", "DNS: ядро не разрешило имя узла"),
+    ("exchange failed", "DNS: ядро не получило ответ"),
+    ("i/o timeout", "TCP/TLS: таймаут подключения"),
+    ("decode config", "Ядро отклонило конфигурацию"),
+    ("unknown fingerprint", "Неподдерживаемый отпечаток TLS"),
+];
+
 fn fault_label(line: &[u8]) -> Option<&'static str> {
     let text = std::str::from_utf8(line).ok()?;
-    const SIGNS: &[(&str, &str)] = &[
-        ("REALITY: received real certificate", REALITY_AUTH_ERROR),
-        ("REALITY: processed invalid connection", REALITY_AUTH_ERROR),
-        (
-            "REALITY: failed to get fingerprint",
-            REALITY_FINGERPRINT_ERROR,
-        ),
-        ("REALITY verification failed", REALITY_AUTH_ERROR),
-        ("reality verification failed", REALITY_AUTH_ERROR),
-        ("x509:", TLS_CERTIFICATE_ERROR),
-        (
-            "found outer tls version",
-            "TLS до сервера: для Vision нужен TLS 1.3",
-        ),
-        (
-            "tls: handshake failure",
-            "TLS до сервера: рукопожатие отклонено",
-        ),
-        (
-            "tls: protocol version not supported",
-            "TLS до сервера: версия TLS отклонена",
-        ),
-        (
-            "failed to decode response header",
-            "VLESS: не получен корректный ответ сервера",
-        ),
-        ("bad handshake", "Транспорт: сервер отклонил рукопожатие"),
-        ("connection refused", "TCP: сервер отклонил соединение"),
-        ("no such host", "DNS: ядро не разрешило имя узла"),
-        ("i/o timeout", "TCP/TLS: таймаут подключения"),
-        ("decode config", "Ядро отклонило конфигурацию"),
-        ("unknown fingerprint", "Неподдерживаемый отпечаток TLS"),
-    ];
     SIGNS
         .iter()
         .find_map(|(sign, label)| text.contains(sign).then_some(*label))

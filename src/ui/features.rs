@@ -252,15 +252,16 @@ pub(super) struct Comparison {
 }
 
 impl Comparison {
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, state: &State, choice: Option<Uuid>) {
+    pub(super) fn select(&mut self, choice: Option<Uuid>) {
         if self.server != choice {
             self.reference.zeroize();
             self.result = None;
             self.server = choice;
         }
-        let Some(server) = state.config.servers.iter().find(|s| Some(s.id) == choice) else {
-            return;
-        };
+    }
+
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, server: &model::Server) {
+        self.select(Some(server.id));
         ui.collapsing(tr(ui.ctx(), "Сравнить с рабочим профилем NekoBox"), |ui| {
             muted(ui, "Вставьте VLESS-ссылку или JSON с одним исходящим профилем sing-box. Результат покажет имена полей с различиями.");
             let edit = ui.add(egui::TextEdit::multiline(&mut self.reference).password(true).desired_width(f32::INFINITY).desired_rows(2));
@@ -281,12 +282,82 @@ impl Comparison {
     }
 }
 
-pub(super) fn diagnostics(ui: &mut egui::Ui, s: &State, cmds: &mut Vec<Command>) {
+fn copy_report(ui: &mut egui::Ui, s: &State, selected_only: bool) {
+    let report = crate::diagnostics::report(s, selected_only);
+    if let Ok(text) = serde_json::to_string_pretty(&report) {
+        ui.ctx().copy_text(text);
+    }
+}
+
+pub(super) fn diagnostics(ui: &mut egui::Ui, s: &State, cmds: &mut Vec<Command>, port: &mut u16) {
     page_title(
         ui,
         "Диагностика",
         "Готовность ядер, локальный прокси и результаты HTTPS-проверок",
     );
+    let selected = s.current.or(s.config.primary);
+    if let Some(server) = s.config.servers.iter().find(|v| Some(v.id) == selected) {
+        card(ui, SURFACE, |ui| {
+            ui.label(RichText::new(server.label()).strong().size(18.0));
+            muted(ui, "Запустите тот же сервер в NekoBox. Клиент проверит HTTPS через его локальный SOCKS5 и отдельно через каждое ядро. Маршрут браузера сохранится.");
+            let ports = s.active_ports.unwrap_or(s.config.settings.ports);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("NekoBox  127.0.0.1");
+                ui.add_enabled(!s.comparing, egui::DragValue::new(port).range(1024..=65535));
+                let conflict = ports.all().contains(port);
+                if ui
+                    .add_enabled(
+                        !s.comparing
+                            && !conflict
+                            && !s.probing
+                            && (!s.desired || s.current.is_some()),
+                        egui::Button::new(tr(ui.ctx(), "Сравнить с NekoBox")),
+                    )
+                    .clicked()
+                {
+                    cmds.push(Command::CompareLocal(*port));
+                }
+                if conflict {
+                    muted(ui, "Укажите другой локальный порт NekoBox");
+                }
+                if s.comparing {
+                    ui.spinner();
+                    muted(ui, "Сравниваем маршруты…");
+                }
+            });
+            if let Some(comparison) = s
+                .comparison
+                .as_ref()
+                .filter(|v| Some(v.profile) == selected)
+            {
+                egui::Grid::new("route_comparison")
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        for check in &comparison.checks {
+                            ui.label(tr(ui.ctx(), check.route));
+                            if let Some(ms) = check.https_ms {
+                                ui.colored_label(
+                                    tone(ui.ctx(), GOOD),
+                                    format!("HTTPS OK · {ms} ms"),
+                                );
+                            } else {
+                                ui.colored_label(tone(ui.ctx(), WARN), tr(ui.ctx(), check.result));
+                            }
+                            ui.end_row();
+                        }
+                    });
+            }
+            if ui
+                .add_enabled(
+                    !s.comparing,
+                    egui::Button::new(tr(ui.ctx(), "Скопировать отчёт по этому серверу")),
+                )
+                .clicked()
+            {
+                copy_report(ui, s, true);
+            }
+        });
+    }
     card(ui, SURFACE, |ui| {
         for (i, label) in [
             ("sing-box", crate::protocol::SING_BOX_VERSION),
@@ -314,28 +385,20 @@ pub(super) fn diagnostics(ui: &mut egui::Ui, s: &State, cmds: &mut Vec<Command>)
         }
         ui.label(&s.status);
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(!s.probing, egui::Button::new(tr(ui.ctx(), "Проверить все серверы"))).clicked() { cmds.push(Command::CheckAll); }
-            if ui.button(tr(ui.ctx(), "Скопировать безопасный отчёт")).clicked() {
-                let checks: Vec<_> = s.config.servers.iter().enumerate().filter_map(|(i, server)| {
-                    let quality = s.quality.get(&server.id)?;
-                    Some(serde_json::json!({
-                        "profile": i + 1,
-                        "transport": server.transport,
-                        "security": server.security,
-                        "https_ms": quality.current_ms,
-                        "error_rate": quality.error_rate(),
-                        "jitter_ms": quality.jitter(),
-                        "diagnostic": quality.last_error.as_deref().map(crate::health::short_reason),
-                    }))
-                }).collect();
-                let report = serde_json::json!({
-                    "version": env!("CARGO_PKG_VERSION"), "platform": std::env::consts::OS,
-                    "core": s.core.map(|core| core.label()),
-                    "sing_box_ready": s.cores[0], "xray_ready": s.cores[1],
-                    "ports": s.active_ports, "profiles": checks,
-                    "unavailable_profiles": s.config.unavailable_profiles.len(),
-                });
-                if let Ok(text) = serde_json::to_string_pretty(&report) { ui.ctx().copy_text(text); }
+            if ui
+                .add_enabled(
+                    !s.probing,
+                    egui::Button::new(tr(ui.ctx(), "Проверить все серверы")),
+                )
+                .clicked()
+            {
+                cmds.push(Command::CheckAll);
+            }
+            if ui
+                .button(tr(ui.ctx(), "Скопировать безопасный отчёт"))
+                .clicked()
+            {
+                copy_report(ui, s, false);
             }
         });
         for (i, server) in s.config.servers.iter().enumerate() {

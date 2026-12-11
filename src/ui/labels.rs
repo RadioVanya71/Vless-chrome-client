@@ -143,6 +143,13 @@ pub(super) fn english(text: &str) -> &str {
         "Язык интерфейса" => "Interface language",
         "Готовность ядер, локальный прокси и результаты HTTPS-проверок" => "Core availability, local proxy and HTTPS checks",
         "Скопировать безопасный отчёт" => "Copy redacted report",
+        "Скопировать отчёт по этому серверу" => "Copy redacted report for this server",
+        "Сравнить с NekoBox" => "Compare with NekoBox",
+        "Сравниваем маршруты…" => "Comparing routes…",
+        "SOCKS5 клиента" => "Client SOCKS5",
+        "Укажите другой локальный порт NekoBox" => "Choose a different local NekoBox port",
+        "Запустите тот же сервер в NekoBox. Клиент проверит HTTPS через его локальный SOCKS5 и отдельно через каждое ядро. Маршрут браузера сохранится." =>
+            "Start the same server in NekoBox. This checks HTTPS via its local SOCKS5 and each bundled core while keeping your browser route.",
         _ => text,
     }
 }

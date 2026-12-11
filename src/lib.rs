@@ -1,6 +1,7 @@
 pub mod applications;
 pub mod chrome;
 pub mod config;
+pub(crate) mod diagnostics;
 pub mod failover;
 pub mod health;
 pub mod http_proxy;

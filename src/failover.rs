@@ -27,6 +27,7 @@ pub enum Command {
     Connect,
     Disconnect,
     CheckAll,
+    CompareLocal(u16),
     CheckIp,
     Import(String),
     UpdateSubscriptions(Option<Uuid>),
@@ -272,6 +273,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
     let mut manual_import = false;
     let mut active_probe: Option<(Uuid, JoinHandle<health::Measurement>)> = None;
     let mut ip_probe = None;
+    let mut comparison: Option<(Uuid, u64, JoinHandle<crate::diagnostics::Comparison>)> = None;
     let mut ip_generation = 0;
     let mut manual_retry = None;
     let mut next_check = Instant::now();
@@ -302,6 +304,10 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                 }
             }
             Some(Command::Disconnect) => {
+                if let Some((_, _, task)) = comparison.take() {
+                    task.abort();
+                    state.lock().unwrap().comparing = false;
+                }
                 chrome_started = false;
                 force_all = false;
                 close_route(&route_tx);
@@ -334,6 +340,33 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                     event(&state, "Для проверки нужно доступное ядро");
                 }
             }
+            Some(Command::CompareLocal(port)) if comparison.is_none() => {
+                let mut s = state.lock().unwrap();
+                let selected = s.current.or(s.config.primary);
+                let server = s
+                    .config
+                    .servers
+                    .iter()
+                    .find(|v| Some(v.id) == selected)
+                    .cloned();
+                if port < 1024 || ports.all().contains(&port) {
+                    s.event("Укажите другой локальный порт NekoBox");
+                } else if let Some(server) = server {
+                    let id = server.id;
+                    let gateway = s.current.and(s.active_ports).map(|p| p.socks);
+                    s.comparing = true;
+                    s.comparison = None;
+                    let job = crate::diagnostics::compare(
+                        paths.clone(),
+                        server,
+                        s.config.settings.clone(),
+                        limiter.clone(),
+                        port,
+                        gateway,
+                    );
+                    comparison = Some((id, route_tx.borrow().generation, tokio::spawn(job)));
+                }
+            }
             Some(Command::CheckIp) if ip_probe.is_none() => {
                 if let Some((_, core)) = active.as_ref() {
                     let endpoint = core.endpoint.clone();
@@ -357,6 +390,9 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                     )
                 };
                 if probe != previous_probe {
+                    if let Some((_, _, task)) = comparison.take() {
+                        task.abort();
+                    }
                     previous_probe = probe;
                     abort(&mut round);
                     epoch += 1;
@@ -372,6 +408,8 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                             s.quality.get(&id).is_none_or(|q| q.current_ms.is_none())
                         });
                         s.quality.clear();
+                        s.comparison = None;
+                        s.comparing = false;
                         s.probing = false;
                         s.pending_checks.clear();
                         if s.desired {
@@ -530,6 +568,25 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
             importer = update(&state, due);
         }
         let cfg = state.lock().unwrap().config.clone();
+        if let Some((id, generation, task)) = &comparison {
+            let selected = state.lock().unwrap().current.or(cfg.primary);
+            if Some(*id) != selected
+                || *generation != route_tx.borrow().generation
+                || !cfg.servers.iter().any(|v| v.id == *id)
+            {
+                task.abort();
+                comparison = None;
+                state.lock().unwrap().comparing = false;
+            } else if task.is_finished() {
+                let result = comparison.take().unwrap().2.await;
+                let mut s = state.lock().unwrap();
+                s.comparing = false;
+                match result {
+                    Ok(value) => s.comparison = Some(value),
+                    Err(_) => s.event("Сравнение маршрутов прервано"),
+                }
+            }
+        }
         let core_ok = paths.ready(cfg.settings.core);
         if cfg.settings.core != previous_core {
             previous_core = cfg.settings.core;
@@ -791,6 +848,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
         }
         if let Some((server, core)) = active.as_ref() {
             if active_probe.is_none() && Instant::now() >= next_active {
+                let kind = core.kind;
                 let ep = core.endpoint.clone();
                 let faults = core.faults.clone();
                 let settings = cfg.settings.clone();
@@ -804,7 +862,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                             Ok(ms) => Ok(ms),
                             Err(failure) => {
                                 let peer = health::peer_diagnostic(&server).await;
-                                Err(format!("{peer}. {}", failure.reason))
+                                Err(format!("{peer}. {}: {}", kind.label(), failure.reason))
                             }
                         }
                     }),
@@ -874,6 +932,9 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
     abort(&mut round);
     abort(&mut importer);
     abort(&mut ip_probe);
+    if let Some((_, _, task)) = comparison {
+        task.abort();
+    }
     if let Some((_, j)) = active_probe.take() {
         j.abort();
     }

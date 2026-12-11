@@ -123,6 +123,7 @@ pub struct App {
     notice: Option<&'static str>,
     rules: features::Rules,
     comparison: features::Comparison,
+    neko_port: u16,
 }
 
 impl App {
@@ -180,6 +181,7 @@ impl App {
             notice: None,
             rules: features::Rules::default(),
             comparison: features::Comparison::default(),
+            neko_port: 2080,
         }
     }
 
@@ -420,7 +422,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let shared = self.state.clone();
         let mut s = shared.lock().unwrap();
-        let repaint = if s.desired || s.importing || s.probing {
+        let repaint = if s.desired || s.importing || s.probing || s.comparing {
             300
         } else {
             1000
@@ -472,17 +474,24 @@ impl eframe::App for App {
                             }
                         }
                         Page::Servers => {
-                            if servers(ui, &mut s, &mut cmds, &mut self.sort, &mut self.details) {
+                            if servers(
+                                ui,
+                                &mut s,
+                                &mut cmds,
+                                &mut self.sort,
+                                &mut self.details,
+                                &mut self.comparison,
+                            ) {
                                 self.page = Page::Subscriptions;
                             }
-                            self.comparison.show(ui, &s, self.details);
+                            self.comparison.select(self.details);
                         }
                         Page::Applications => features::applications(ui, &mut s, &mut cmds),
                         Page::Sites => self.rules.show(ui, &mut s, &mut cmds),
                         Page::Subscriptions => self.subscriptions(ui, &mut s, &mut cmds),
                         Page::Settings => settings(ui, &mut s.config.settings, &mut cmds),
                         Page::Journal => {
-                            features::diagnostics(ui, &s, &mut cmds);
+                            features::diagnostics(ui, &s, &mut cmds, &mut self.neko_port);
                             journal(ui, &s);
                         }
                     });
@@ -729,6 +738,9 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
                 .and_then(|q| q.last_error.as_deref())
             {
                 ui.colored_label(tone(ui.ctx(), WARN), error);
+                if ui.link(tr(ui.ctx(), "Сравнить с NekoBox")).clicked() {
+                    destination = Some(Page::Journal);
+                }
                 if ui
                     .link(tr(ui.ctx(), "Настроить адрес HTTPS-проверки"))
                     .clicked()
@@ -892,6 +904,7 @@ fn servers(
     cmds: &mut Vec<Command>,
     sort: &mut Sort,
     details: &mut Option<uuid::Uuid>,
+    comparison: &mut features::Comparison,
 ) -> bool {
     ui.set_max_width(ui.available_width().min(860.0));
     let total = s.config.servers.len();
@@ -1091,6 +1104,7 @@ fn servers(
                     if let Some(reason) = &q.last_error {
                         ui.colored_label(tone(ui.ctx(), WARN), reason);
                     }
+                    comparison.show(ui, server);
                     for kind in [
                         crate::protocol::CoreKind::SingBox,
                         crate::protocol::CoreKind::Xray,
@@ -1437,7 +1451,14 @@ mod tests {
         let _ = ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.vertical(|ui| {
-                    servers(ui, &mut state, &mut Vec::new(), &mut sort, &mut details);
+                    servers(
+                        ui,
+                        &mut state,
+                        &mut Vec::new(),
+                        &mut sort,
+                        &mut details,
+                        &mut features::Comparison::default(),
+                    );
                     height = ui.min_size().y;
                 });
             });

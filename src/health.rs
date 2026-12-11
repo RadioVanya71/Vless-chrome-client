@@ -50,7 +50,7 @@ pub async fn start_probed(
         let mut core = match Core::start_with(kind, path, server).await {
             Ok(core) => core,
             Err(error) => {
-                failures.push(error.to_string());
+                failures.push(format!("{}: {error}", kind.label()));
                 continue;
             }
         };
@@ -127,7 +127,25 @@ fn request_failure(err: &reqwest::Error) -> &'static str {
             return "не удалось проверить сертификат HTTPS-сайта";
         }
         if description.contains("socks connect error") {
+            if description.contains("auth") {
+                return "SOCKS5: ошибка авторизации";
+            }
+            if description.contains("host unreachable") {
+                return "SOCKS5: узел недоступен";
+            }
+            if description.contains("network unreachable") {
+                return "SOCKS5: сеть недоступна";
+            }
+            if description.contains("refused") || description.contains("10061") {
+                return "SOCKS5: соединение отклонено";
+            }
+            if description.contains("general socks server failure") {
+                return "SOCKS5: ошибка на стороне прокси";
+            }
             return "локальный SOCKS5 не открыл туннель к сайту";
+        }
+        if description.contains("10054") || description.contains("10053") {
+            return "туннель закрылся до получения ответа HTTPS";
         }
         if description.contains("tls alert")
             || description.contains("tls handshake")
@@ -191,8 +209,14 @@ fn proxy_client(
     builder: reqwest::ClientBuilder,
 ) -> Result<reqwest::Client> {
     let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{}", ep.port))
-        .map_err(|_| anyhow::anyhow!("Не удалось настроить локальный SOCKS5"))?
-        .basic_auth(&ep.username, &ep.password);
+        .map_err(|_| anyhow::anyhow!("Не удалось настроить локальный SOCKS5"))?;
+    // The browser gateway and a user-selected NekoBox listener have no
+    // credentials. Private core endpoints always require their random pair.
+    let proxy = if ep.username.is_empty() && ep.password.is_empty() {
+        proxy
+    } else {
+        proxy.basic_auth(&ep.username, &ep.password)
+    };
     builder
         .no_proxy()
         .proxy(proxy)
@@ -345,7 +369,8 @@ pub fn short_reason(reason: &str) -> &'static str {
         "Ошибка DNS"
     } else if reason.starts_with("TCP-порт") {
         "Нет TCP"
-    } else if reason.contains("локальный SOCKS5 не открыл туннель") {
+    } else if reason.contains("локальный SOCKS5 не открыл туннель") || reason.contains("SOCKS5:")
+    {
         "Отказ SOCKS5"
     } else if reason.contains("туннель закрылся") {
         "Туннель закрыт"
@@ -430,6 +455,12 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires scripts/e2e.py"]
     async fn production_probe_through_private_socks() {
+        use crate::{
+            diagnostics,
+            proxy::{self, Route},
+            traffic::Traffic,
+        };
+        use tokio::sync::watch;
         let xray = PathBuf::from(std::env::var_os("XRAY_BINARY").unwrap());
         let pem = std::fs::read(std::env::var_os("VLESS_TEST_CA").unwrap()).unwrap();
         let settings = Settings {
@@ -460,6 +491,54 @@ mod tests {
                 .await
                 .expect("the text backup must also go through authenticated SOCKS");
             assert_eq!(peer_diagnostic(&server).await, "TCP доступен");
+            if var == "VLESS_TEST_URI" {
+                let listener = proxy::bind_port(0).await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let (_route, rx) = watch::channel(Route {
+                    endpoint: Some(core.endpoint.clone()),
+                    generation: 1,
+                });
+                let (stop, stop_rx) = watch::channel(false);
+                let gateway = tokio::spawn(proxy::serve(listener, rx, stop_rx, Traffic::default()));
+                let public = Endpoint {
+                    port,
+                    username: String::new(),
+                    password: String::new(),
+                };
+                probe_with_client(&public, &settings, trusted())
+                    .await
+                    .expect("public SOCKS5 must pass HTTPS without local authentication");
+                let mut paths = CorePaths::alongside_xray(xray.clone());
+                let sing = std::env::var_os("SING_BOX_BINARY");
+                paths.sing_box = sing.clone().map(PathBuf::from).unwrap_or_default();
+                paths.verify().await;
+                assert_eq!(
+                    sing.is_some(),
+                    paths.available(crate::protocol::CoreKind::SingBox)
+                );
+                // Stand in for a second local SOCKS5 listener with the same gateway.
+                // The normal client must reject the untrusted target on every route.
+                let comparison = diagnostics::compare(
+                    paths,
+                    server.clone(),
+                    settings.clone(),
+                    Arc::new(Semaphore::new(1)),
+                    port,
+                    Some(port),
+                )
+                .await;
+                assert_eq!(comparison.checks.len(), 4);
+                for check in comparison.checks {
+                    if check.route == "sing-box" && sing.is_none() {
+                        assert_eq!(check.result, "Нужна версия");
+                        continue;
+                    }
+                    assert_eq!(check.result, "TLS сайта", "{}", check.route);
+                    assert!(check.https_ms.is_none());
+                }
+                stop.send(true).unwrap();
+                gateway.await.unwrap().unwrap();
+            }
             core.stop().await;
         }
     }

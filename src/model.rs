@@ -429,6 +429,8 @@ pub struct State {
     pub cores: [bool; 2],
     pub public_ip: Option<std::net::IpAddr>,
     pub checking_ip: bool,
+    pub(crate) comparison: Option<crate::diagnostics::Comparison>,
+    pub(crate) comparing: bool,
     pub traffic: crate::traffic::Rates,
 }
 impl State {
@@ -452,6 +454,8 @@ impl State {
             cores: [false; 2],
             public_ip: None,
             checking_ip: false,
+            comparison: None,
+            comparing: false,
             traffic: Default::default(),
         }
     }
