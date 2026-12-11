@@ -19,6 +19,7 @@ This inventory comes from Cargo.lock/metadata and includes target-specific/build
 | android_system_properties | 0.1.6 | MIT OR Apache-2.0 | [source](https://crates.io/crates/android_system_properties/0.1.6) |
 | anyhow | 1.0.95 | MIT OR Apache-2.0 | [source](https://crates.io/crates/anyhow/1.0.95) |
 | arboard | 3.7.0 | MIT OR Apache-2.0 | [source](https://crates.io/crates/arboard/3.7.0) |
+| arraydeque | 0.5.1 | MIT/Apache-2.0 | [source](https://crates.io/crates/arraydeque/0.5.1) |
 | arrayvec | 0.7.8 | MIT OR Apache-2.0 | [source](https://crates.io/crates/arrayvec/0.7.8) |
 | as-raw-xcb-connection | 1.0.1 | MIT OR Apache-2.0 | [source](https://crates.io/crates/as-raw-xcb-connection/1.0.1) |
 | ash | 0.38.0+1.3.281 | MIT OR Apache-2.0 | [source](https://crates.io/crates/ash/0.38.0+1.3.281) |
@@ -84,6 +85,7 @@ This inventory comes from Cargo.lock/metadata and includes target-specific/build
 | find-msvc-tools | 0.1.15 | MIT OR Apache-2.0 | [source](https://crates.io/crates/find-msvc-tools/0.1.15) |
 | flate2 | 1.1.11 | MIT OR Apache-2.0 | [source](https://crates.io/crates/flate2/1.1.11) |
 | foldhash | 0.1.5 | Zlib | [source](https://crates.io/crates/foldhash/0.1.5) |
+| foldhash | 0.2.0 | Zlib | [source](https://crates.io/crates/foldhash/0.2.0) |
 | foreign-types | 0.5.0 | MIT/Apache-2.0 | [source](https://crates.io/crates/foreign-types/0.5.0) |
 | foreign-types-macros | 0.2.4 | MIT/Apache-2.0 | [source](https://crates.io/crates/foreign-types-macros/0.2.4) |
 | foreign-types-shared | 0.3.1 | MIT/Apache-2.0 | [source](https://crates.io/crates/foreign-types-shared/0.3.1) |
@@ -115,6 +117,7 @@ This inventory comes from Cargo.lock/metadata and includes target-specific/build
 | half | 2.7.1 | MIT OR Apache-2.0 | [source](https://crates.io/crates/half/2.7.1) |
 | hashbrown | 0.15.5 | MIT OR Apache-2.0 | [source](https://crates.io/crates/hashbrown/0.15.5) |
 | hashbrown | 0.17.1 | MIT OR Apache-2.0 | [source](https://crates.io/crates/hashbrown/0.17.1) |
+| hashlink | 0.12.3 | MIT OR Apache-2.0 | [source](https://crates.io/crates/hashlink/0.12.3) |
 | heck | 0.5.0 | MIT OR Apache-2.0 | [source](https://crates.io/crates/heck/0.5.0) |
 | hermit-abi | 0.5.3 | MIT OR Apache-2.0 | [source](https://crates.io/crates/hermit-abi/0.5.3) |
 | hexf-parse | 0.2.1 | CC0-1.0 | [source](https://crates.io/crates/hexf-parse/0.2.1) |
@@ -386,6 +389,7 @@ This inventory comes from Cargo.lock/metadata and includes target-specific/build
 | xkbcommon-dl | 0.4.2 | MIT | [source](https://crates.io/crates/xkbcommon-dl/0.4.2) |
 | xkeysym | 0.2.1 | MIT OR Apache-2.0 OR Zlib | [source](https://crates.io/crates/xkeysym/0.2.1) |
 | xml-rs | 0.8.29 | MIT | [source](https://crates.io/crates/xml-rs/0.8.29) |
+| yaml-rust2 | 0.13.2 | MIT OR Apache-2.0 | [source](https://crates.io/crates/yaml-rust2/0.13.2) |
 | yoke | 0.8.4 | Unicode-3.0 | [source](https://crates.io/crates/yoke/0.8.4) |
 | yoke-derive | 0.8.4 | Unicode-3.0 | [source](https://crates.io/crates/yoke-derive/0.8.4) |
 | zerocopy | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT | [source](https://crates.io/crates/zerocopy/0.8.63) |

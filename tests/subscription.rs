@@ -505,3 +505,69 @@ fn additional_transports_keep_the_provider_fields() {
     assert_eq!(cfg["outbounds"][0]["transport"]["path"], "/h2");
     assert_eq!(cfg["outbounds"][0]["tls"]["insecure"], false);
 }
+
+const META: &str = r#"
+# A provider file must not control routes or local listeners.
+mixed-port: 7890
+proxies:
+  - name: SMART-DE
+    type: vless
+    server: edge.example
+    port: 443
+    uuid: 00000000-0000-0000-0000-000000000001
+    network: tcp
+    tls: true
+    udp: true
+    skip-cert-verify: false
+    flow: xtls-rprx-vision
+    servername: Front.Example
+    client-fingerprint: firefox
+    reality-opts:
+      public-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+      short-id: 0012
+rules: [MATCH,DIRECT]
+"#;
+
+#[test]
+fn clash_meta_keeps_reality_scalar_text_and_sni() {
+    let reference = parse_link("vless://00000000-0000-0000-0000-000000000001@edge.example:443?security=reality&sni=Front.Example&flow=xtls-rprx-vision&fp=firefox&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=0012").unwrap();
+    for input in [META.to_owned(), STANDARD.encode(META)] {
+        let s = parse(&input).unwrap().pop().unwrap();
+        assert_eq!(s.short_id, "0012");
+        assert_eq!(s.name, "SMART-DE");
+        assert_eq!(s.sni, "Front.Example");
+        assert!(reference.same_endpoint(&s));
+    }
+}
+
+#[test]
+fn clash_does_not_accept_insecure_ambiguous_or_executable_options() {
+    for invalid in [
+        META.replace("verify: false", "verify: true"),
+        META.replace("tls: true", "tls: false"),
+        META.replace("tls: true", "tls: true\n    tls: false"),
+        META.replace("udp: true", "dialer-proxy: foreign"),
+        META.replace("udp: true", "sni: different.test"),
+        META.replace("0012", "&key 0012"),
+        META.replace("0012", "!!str 0012"),
+        META.replace("0012", "*secret"),
+        META.replace("0012", "[0012]"),
+        format!("{META}\n---\nproxies: []"),
+        format!("{META}\nextra: {}{}", "[".repeat(50), "]".repeat(50)),
+    ] {
+        let error = parse(&invalid).err().unwrap();
+        assert!(!format!("{error:#}").contains("secret"));
+    }
+}
+
+#[test]
+fn clash_websocket_preserves_ipv6_headers_path_and_alpn() {
+    let input = r#"proxies:
+      - {name: Test, type: vless, server: '2001:db8::1', port: 8443, uuid: 00000000-0000-0000-0000-000000000001, network: ws, tls: true, servername: edge.example, alpn: [http/1.1], ws-opts: {path: '/ws?q=+%20', headers: {Host: cdn.example}}}"#;
+    let s = parse(input).unwrap().pop().unwrap();
+    assert_eq!(s.host, "2001:db8::1");
+    assert_eq!(s.port, 8443);
+    assert_eq!(s.ws_host, "cdn.example");
+    assert_eq!(s.path, "/ws?q=+%20");
+    assert_eq!(s.alpn, ["http/1.1"]);
+}

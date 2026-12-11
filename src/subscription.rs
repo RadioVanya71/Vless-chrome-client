@@ -1,4 +1,5 @@
 //! Provider data is never passed through as arbitrary Xray configuration.
+mod clash;
 mod neko;
 use crate::model::{Config, Server, UnavailableProfile};
 use anyhow::{bail, ensure, Context, Result};
@@ -136,6 +137,7 @@ pub fn parse_link(input: &str) -> Result<Server> {
         && matches!(url::Host::parse(ws_domain), Ok(url::Host::Domain(_)));
     let sni = explicit.unwrap_or(if ws_uses_ip { ws_domain } else { &host });
     let sni = match Host::parse(sni) {
+        Ok(Host::Domain(domain)) if domain.eq_ignore_ascii_case(sni) => sni.to_owned(),
         Ok(Host::Ipv6(ip)) => ip.to_string(),
         Ok(host) => host.to_string(),
         Err(_) if sni.parse::<std::net::IpAddr>().is_ok() => sni.to_owned(),
@@ -338,7 +340,7 @@ fn check_fields(value: &Value, fields: &[&str]) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("Ожидается объект JSON"))?;
     ensure!(
         object.keys().all(|key| fields.contains(&key.as_str())),
-        "Профиль sing-box содержит неподдерживаемые параметры"
+        "Профиль содержит неподдерживаемые параметры"
     );
     Ok(())
 }
@@ -572,6 +574,9 @@ fn sing_box_profile(profile: &Value) -> Result<Server> {
 fn entries(body: &str) -> Result<Vec<Value>> {
     if body.starts_with(['[', '{', '"']) {
         let v: Value = serde_json::from_str(body).map_err(|_| anyhow::anyhow!("Неверный JSON"))?;
+        if v.get("proxies").is_some() {
+            return clash::proxies(&v);
+        }
         if let Some(list) = v.as_array().or_else(|| v["links"].as_array()) {
             return Ok(list.clone());
         }
@@ -590,6 +595,9 @@ fn entries(body: &str) -> Result<Vec<Value>> {
         }
         bail!("Нужны ссылки VLESS или исходящие профили VLESS sing-box");
     }
+    if clash::looks_like_yaml(body) {
+        return clash::entries(body);
+    }
     Ok(body
         .lines()
         .map(str::trim)
@@ -601,6 +609,7 @@ fn entries(body: &str) -> Result<Vec<Value>> {
 fn parse_entry(value: &Value) -> Result<Server> {
     match value.as_str() {
         Some(link) => parse_link(link),
+        None if value.get("port").is_some() => clash::profile(value),
         None => sing_box_profile(value),
     }
 }
@@ -700,22 +709,23 @@ fn parse_entries(input: &str, show_unavailable: bool) -> Result<ImportReport> {
     let is_link_list = input.lines().any(|line| {
         line.trim_start().starts_with("vless://") || line.trim_start().starts_with("nekoray://")
     });
-    let body = if is_link_list || input.starts_with(['[', '{', '"']) {
-        input
-    } else {
-        let compact: String = input.chars().filter(|c| !c.is_whitespace()).collect();
-        let bytes = [
-            b64::STANDARD,
-            b64::STANDARD_NO_PAD,
-            b64::URL_SAFE,
-            b64::URL_SAFE_NO_PAD,
-        ]
-        .iter()
-        .find_map(|e| e.decode(&compact).ok())
-        .ok_or_else(|| anyhow::anyhow!("Неподдерживаемый формат"))?;
-        decoded = String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("Подписка не UTF-8"))?;
-        decoded.trim()
-    };
+    let body =
+        if is_link_list || input.starts_with(['[', '{', '"']) || clash::looks_like_yaml(input) {
+            input
+        } else {
+            let compact: String = input.chars().filter(|c| !c.is_whitespace()).collect();
+            let bytes = [
+                b64::STANDARD,
+                b64::STANDARD_NO_PAD,
+                b64::URL_SAFE,
+                b64::URL_SAFE_NO_PAD,
+            ]
+            .iter()
+            .find_map(|e| e.decode(&compact).ok())
+            .ok_or_else(|| anyhow::anyhow!("Неподдерживаемый формат"))?;
+            decoded = String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("Подписка не UTF-8"))?;
+            decoded.trim()
+        };
     let links = entries(body)?;
     ensure!(
         !links.is_empty() && links.len() <= 200,
