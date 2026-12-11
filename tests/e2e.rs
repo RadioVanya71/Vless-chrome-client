@@ -282,7 +282,7 @@ async fn refreshed_subscription_recovers_tls_vision() {
 
 #[tokio::test]
 #[ignore = "requires scripts/e2e.py"]
-async fn manual_route_survives_an_untrusted_probe_site() {
+async fn browser_stays_disconnected_when_no_core_passes_https() {
     use std::sync::{Arc, Mutex};
     use vless_chrome_client::{
         failover::{self, Command},
@@ -321,12 +321,12 @@ async fn manual_route_survives_an_untrusted_probe_site() {
         .cooldown_until = u64::MAX;
     let (tx, rx) = tokio::sync::mpsc::channel(8);
     let worker = tokio::spawn(failover::run(state.clone(), rx, std::env::temp_dir(), path));
-    tx.send(Command::Connect).await.unwrap();
+    tx.send(Command::ConnectBrowser).await.unwrap();
     tokio::time::timeout(Duration::from_secs(25), async {
         loop {
             let ready = {
                 let s = state.lock().unwrap();
-                s.current == Some(id) && s.quality.get(&id).is_some_and(|q| q.last_error.is_some())
+                !s.desired && s.quality.get(&id).is_some_and(|q| q.last_error.is_some())
             };
             if ready {
                 break;
@@ -335,7 +335,7 @@ async fn manual_route_survives_an_untrusted_probe_site() {
         }
     })
     .await
-    .expect("a failed HTTPS test must leave the manual route available");
+    .expect("failed HTTPS must reject an unverified profile");
 
     let pem = std::fs::read(std::env::var_os("VLESS_TEST_CA").unwrap()).unwrap();
     let client = reqwest::Client::builder()
@@ -346,18 +346,17 @@ async fn manual_route_survives_an_untrusted_probe_site() {
         .timeout(Duration::from_secs(8))
         .build()
         .unwrap();
-    assert_eq!(client.get(&target).send().await.unwrap().status(), 204);
-    let remote_name = std::env::var("VLESS_BROWSER_TARGET").unwrap();
-    assert_eq!(client.get(remote_name).send().await.unwrap().status(), 200);
-    #[cfg(windows)]
-    browser_fixture::verify_chrome_route("chrome-fixture").await;
+    {
+        let s = state.lock().unwrap();
+        assert!(s.current.is_none() && s.core.is_none());
+        assert!(!s.events.iter().any(|e| e.contains("браузер автоматически")));
+        assert!(s.quality[&id]
+            .last_error
+            .as_deref()
+            .unwrap()
+            .contains("сертификат"));
+    }
+    assert!(client.get(&target).send().await.is_err());
     tx.send(Command::Shutdown).await.unwrap();
     worker.await.unwrap();
-    assert!(client.get(&target).send().await.is_err());
 }
-
-#[cfg(windows)]
-use vless_chrome_client::{chrome, model};
-#[cfg(windows)]
-#[path = "support/chrome.rs"]
-mod browser_fixture;

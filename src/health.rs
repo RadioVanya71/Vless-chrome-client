@@ -1,8 +1,6 @@
 use crate::{
     model::{Server, Settings},
-    protocol::{
-        Core, CorePaths, REALITY_AUTH_ERROR, REALITY_FINGERPRINT_ERROR, TLS_CERTIFICATE_ERROR,
-    },
+    protocol::{Core, CoreKind, CorePaths},
     proxy::Endpoint,
 };
 use anyhow::{ensure, Result};
@@ -38,61 +36,125 @@ enum ExpectedResponse {
 pub type Measurement = std::result::Result<f64, String>;
 pub type Sample = (Uuid, Measurement, u64);
 
+async fn connect_verified(
+    kind: CoreKind,
+    path: &std::path::Path,
+    server: &Server,
+    settings: &Settings,
+) -> Result<(Core, f64)> {
+    let mut core = Core::start_for_choice(kind, path, server, settings.core).await?;
+    match observed_probe(&core.endpoint, settings, core.faults.clone()).await {
+        Ok(ms) if core.alive() => Ok((core, ms)),
+        result => {
+            core.stop().await;
+            anyhow::bail!(result.err().unwrap_or_else(|| "Ядро остановилось".into()))
+        }
+    }
+}
+
+// A TCP listener on one address can accept connections but fail the VLESS
+// handshake. Try other records for the same peer without changing its TLS
+// identity, credentials or the saved profile. Never switch DNS providers here.
+fn can_retry_addresses(server: &Server, settings: &Settings) -> bool {
+    server.transport == "tcp"
+        && server.header_type.is_empty()
+        && !server.sni.is_empty()
+        && server.host.parse::<std::net::IpAddr>().is_err()
+        && server.domain_strategy.is_empty()
+        && !settings.core.uses_doh(server)
+}
+
+async fn peer_addresses(server: &Server) -> Vec<std::net::IpAddr> {
+    let mut addresses = vec![];
+    if let Ok(Ok(records)) = tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::net::lookup_host((server.host.as_str(), server.port)),
+    )
+    .await
+    {
+        for record in records {
+            let ip = record.ip();
+            if !ip.is_unspecified() && !ip.is_multicast() && !addresses.contains(&ip) {
+                addresses.push(ip);
+            }
+        }
+    }
+    addresses
+}
+
+async fn retry_addresses(
+    candidates: &[(CoreKind, &std::path::Path)],
+    server: &Server,
+    settings: &Settings,
+    addresses: &[std::net::IpAddr],
+) -> Option<(Core, f64)> {
+    if addresses.len() < 2 || !can_retry_addresses(server, settings) {
+        return None;
+    }
+    // A normal dial has already attempted the default address. Prefer
+    // alternatives first, then include that address if budget remains.
+    let mut peer = server.clone();
+    for &ip in addresses[1..].iter().chain(&addresses[..1]).take(3) {
+        peer.host = ip.to_string();
+        for &(kind, path) in candidates {
+            if let Ok(Ok(verified)) = tokio::time::timeout(
+                Duration::from_secs(settings.timeout_secs.clamp(3, 6)),
+                connect_verified(kind, path, &peer, settings),
+            )
+            .await
+            {
+                return Some(verified);
+            }
+        }
+    }
+    None
+}
+
 pub async fn start_probed(
     paths: &CorePaths,
     server: &Server,
     settings: &Settings,
     manual: bool,
-) -> Result<(Core, Measurement)> {
-    let mut unverified: Option<Core> = None;
+) -> Result<(Core, f64)> {
+    let candidates = paths.candidates(settings.core, server)?;
     let mut failures = Vec::new();
-    for (kind, path) in paths.candidates(settings.core, server)? {
-        let mut core = match Core::start_for_choice(kind, path, server, settings.core).await {
-            Ok(core) => core,
-            Err(error) => {
-                failures.push(format!("{}: {error}", kind.label()));
-                continue;
-            }
-        };
-        match observed_probe(&core.endpoint, settings, core.faults.clone()).await {
-            Ok(ms) => {
-                if let Some(mut earlier) = unverified.take() {
-                    earlier.stop().await;
-                }
-                return Ok((core, Ok(ms)));
-            }
-            Err(error) => {
-                failures.push(format!("{}: {}", kind.label(), error.reason));
-                if manual && unverified.is_none() && !error.peer_rejected && core.alive() {
-                    unverified = Some(core);
-                } else {
-                    core.stop().await;
-                }
-            }
+    for &(kind, path) in &candidates {
+        match connect_verified(kind, path, server, settings).await {
+            Ok(verified) => return Ok(verified),
+            Err(error) => failures.push(format!("{}: {error}", kind.label())),
+        }
+    }
+    if manual && can_retry_addresses(server, settings) {
+        let addresses = peer_addresses(server).await;
+        if let Ok(Some(verified)) = tokio::time::timeout(
+            Duration::from_secs(15),
+            retry_addresses(&candidates, server, settings, &addresses),
+        )
+        .await
+        {
+            return Ok(verified);
         }
     }
     let peer = peer_diagnostic(server, settings).await;
-    let reason = format!("{peer}. {}", failures.join(" · "));
-    if let Some(core) = unverified {
-        return Ok((core, Err(reason)));
-    }
-    anyhow::bail!("{reason}")
+    anyhow::bail!("{peer}. {}", failures.join(" · "))
 }
 
 pub async fn probe(ep: &Endpoint, s: &Settings) -> Result<f64> {
-    probe_with_client(ep, s, reqwest::Client::builder()).await
-}
-
-pub(crate) struct ProbeFailure {
-    pub reason: String,
-    peer_rejected: bool,
+    let client = reqwest::Client::builder();
+    #[cfg(test)]
+    let client = if let Some(cert) = &s.test_ca {
+        client.add_root_certificate(cert.clone())
+    } else {
+        client
+    };
+    probe_with_client(ep, s, client).await
 }
 
 pub(crate) async fn observed_probe(
     ep: &Endpoint,
     settings: &Settings,
     mut faults: tokio::sync::watch::Receiver<Option<&'static str>>,
-) -> std::result::Result<f64, ProbeFailure> {
+) -> std::result::Result<f64, String> {
     faults.borrow_and_update();
     let error = match probe(ep, settings).await {
         Ok(ms) => return Ok(ms),
@@ -103,16 +165,10 @@ pub(crate) async fn observed_probe(
         Ok(Ok(())) => *faults.borrow(),
         _ => None,
     };
-    Err(ProbeFailure {
-        reason: fault.map_or_else(
-            || error.to_string(),
-            |label| format!("{error}. Ядро во время проверки: {label}"),
-        ),
-        peer_rejected: matches!(
-            fault,
-            Some(TLS_CERTIFICATE_ERROR | REALITY_AUTH_ERROR | REALITY_FINGERPRINT_ERROR)
-        ),
-    })
+    Err(fault.map_or_else(
+        || error.to_string(),
+        |label| format!("{error}. Ядро во время проверки: {label}"),
+    ))
 }
 
 fn request_failure(err: &reqwest::Error) -> &'static str {
@@ -412,7 +468,7 @@ pub async fn round(
             let work = async {
                 let (mut core, result) = start_probed(&paths, &s, &settings, false).await?;
                 core.stop().await;
-                result.map_err(anyhow::Error::msg)
+                Ok::<_, anyhow::Error>(result)
             };
             let budget = Duration::from_secs(4 * settings.timeout_secs + 38);
             let result = match tokio::time::timeout(budget, work).await {
@@ -431,6 +487,9 @@ pub async fn round(
     })
     .await;
 }
+
+#[cfg(test)]
+mod standalone;
 
 #[cfg(test)]
 mod tests {

@@ -59,7 +59,7 @@ def tls_peer_certificate(folder):
     extensions = folder/'peer-extensions.txt'
     extensions.write_text('basicConstraints=critical,CA:FALSE\n'
                           'extendedKeyUsage=serverAuth\n'
-                          'subjectAltName=DNS:localhost,IP:127.0.0.1\n', encoding='ascii')
+                          'subjectAltName=DNS:localhost,IP:127.0.0.1,DNS:browser.vless.test\n', encoding='ascii')
     openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
             '-subj', '/CN=VLESS Vision test root', '-addext', 'basicConstraints=critical,CA:TRUE',
             '-addext', 'keyUsage=critical,keyCertSign,cRLSign', '-keyout', str(ca_key), '-out', str(ca))
@@ -105,6 +105,9 @@ def main(qq_peer=None, trust_windows_ca=False):
         server.socket = context.wrap_socket(server.socket, server_side=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         web = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        browser_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        browser_tls.load_cert_chain(peer_cert, peer_key)
+        web.socket = browser_tls.wrap_socket(web.socket, server_side=True)
         threading.Thread(target=web.serve_forever, daemon=True).start()
         tls_port = server.server_port
         values = dict(line.split(': ', 1) for line in subprocess.check_output([xray, 'x25519'], text=True).splitlines() if ': ' in line)
@@ -146,7 +149,8 @@ def main(qq_peer=None, trust_windows_ca=False):
             env = dict(os.environ, XRAY_BINARY=xray, VLESS_TEST_CA=str(cert),
                        VLESS_TEST_TARGET=f'https://127.0.0.1:{tls_port}/generate_204',
                        VLESS_QQ_PEER='compatible' if qq_peer else 'modern',
-                       VLESS_BROWSER_TARGET=f'http://browser.vless.test:{web.server_port}/browser-check',
+                       VLESS_BROWSER_CA=str(peer_ca),
+                       VLESS_BROWSER_TARGET=f'https://browser.vless.test:{web.server_port}/browser-check',
                        VLESS_TEST_URI='vless://'+first+base,
                        VLESS_TEST_VISION_URI='vless://'+vision+base+'&flow=xtls-rprx-vision',
                        VLESS_TEST_UNTRUSTED_URI=f'vless://{first}@127.0.0.1:{untrusted_port}?type=tcp&security=tls&sni=localhost')
@@ -154,8 +158,9 @@ def main(qq_peer=None, trust_windows_ca=False):
                 subprocess.run(['cargo', 'test', '--locked', '--test', 'e2e', 'reality_and_vision_through_gateway',
                                 '--', '--ignored', '--exact'], cwd=root, env=env, check=True)
                 return
-            subprocess.run(['cargo', 'test', '--locked', '--lib', 'health::tests::production_probe_through_private_socks',
-                            '--', '--ignored', '--exact'], cwd=root, env=env, check=True)
+            subprocess.run(['cargo', 'test', '--locked', '--lib', 'health::',
+                            '--', '--ignored', '--test-threads=1', '--skip', 'subscription_to_browser_without_external_proxy'],
+                           cwd=root, env=env, check=True)
             tests = ['cargo', 'test', '--locked', '--test', 'e2e', '--', '--ignored', '--test-threads=1',
                      '--skip', 'refreshed_subscription_recovers_tls_vision']
             if not env.get('SING_BOX_BINARY'):
@@ -165,6 +170,9 @@ def main(qq_peer=None, trust_windows_ca=False):
                 with trust_test_ca(peer_ca) as trust:
                     tls_env = dict(env, **trust,
                                    VLESS_TEST_TLS_VISION_URI=f'vless://{vision}@127.0.0.1:{untrusted_port}?type=tcp&security=tls&sni=localhost&flow=xtls-rprx-vision#TLS-Vision')
+                    subprocess.run(['cargo', 'test', '--locked', '--lib',
+                                    'health::standalone::subscription_to_browser_without_external_proxy',
+                                    '--', '--ignored', '--exact'], cwd=root, env=tls_env, check=True)
                     subprocess.run(['cargo', 'test', '--locked', '--test', 'e2e',
                                     'refreshed_subscription_recovers_tls_vision',
                                     '--', '--ignored', '--exact'], cwd=root, env=tls_env, check=True)

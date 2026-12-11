@@ -209,6 +209,9 @@ impl Mode {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[cfg(test)]
+    #[serde(skip)]
+    pub(crate) test_ca: Option<reqwest::Certificate>,
     pub core: crate::protocol::CoreChoice,
     pub ports: crate::proxy::Ports,
     pub browser: crate::chrome::Browser,
@@ -232,6 +235,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
+            test_ca: None,
             core: crate::protocol::CoreChoice::Auto,
             ports: crate::proxy::Ports::default(),
             browser: crate::chrome::Browser::Chrome,

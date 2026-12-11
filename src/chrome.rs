@@ -114,7 +114,7 @@ fn chromium_args(profile: &Path, port: u16) -> Vec<String> {
         "--no-default-browser-check".into(),
         "--disable-background-networking".into(),
         "--new-window".into(),
-        "chrome://version".into(),
+        "chrome://newtab/".into(),
     ]
 }
 fn firefox_prefs(port: u16) -> String {

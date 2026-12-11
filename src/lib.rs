@@ -1,4 +1,7 @@
 pub mod applications;
+#[cfg(all(test, windows))]
+#[path = "../tests/support/chrome.rs"]
+mod browser_fixture;
 pub mod chrome;
 pub mod config;
 pub(crate) mod diagnostics;

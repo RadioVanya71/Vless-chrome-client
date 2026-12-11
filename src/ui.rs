@@ -685,7 +685,7 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
     page_title(
         ui,
         "Подключение",
-        "Локальный прокси для выбранных браузеров и приложений",
+        "VPN откроется в отдельном окне браузера. Системный прокси Windows не изменится.",
     );
     let mut destination = None;
     let selected = s
@@ -695,6 +695,7 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
     let subscription = selected.and_then(|server| server.source);
     let selected_id = selected.map(|server| server.id);
     let label = selected.map_or("Сервер не выбран", |server| server.label());
+    let mut retry_doh = false;
     card(ui, HERO, |ui| {
         let confirmed = s
             .current
@@ -732,16 +733,29 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
                 if ui.add(action(ui, label)).clicked() {
                     destination = Some(page);
                 }
-            } else if ui
-                .add_enabled(s.proxy_ready, action(ui, "Подключить"))
-                .clicked()
-            {
-                cmds.push(Command::Connect);
+            } else {
+                let label = format!(
+                    "{} {}",
+                    tr(ui.ctx(), "Подключить и открыть"),
+                    s.config.settings.browser.label()
+                );
+                if ui.add_enabled(s.proxy_ready, action(ui, &label)).clicked() {
+                    cmds.push(Command::ConnectBrowser);
+                }
+                if !s.config.settings.launch_chrome
+                    && ui
+                        .add_enabled(s.proxy_ready, egui::Button::new(tr(ui.ctx(), "Подключить")))
+                        .clicked()
+                {
+                    cmds.push(Command::Connect);
+                }
             }
-            let chrome = egui::Button::new(s.config.settings.browser.label())
-                .min_size(egui::vec2(144.0, 40.0));
-            if ui.add_enabled(s.current.is_some(), chrome).clicked() {
-                cmds.push(Command::Chrome);
+            if s.desired {
+                let browser = egui::Button::new(s.config.settings.browser.label())
+                    .min_size(egui::vec2(144.0, 40.0));
+                if ui.add_enabled(confirmed.is_some(), browser).clicked() {
+                    cmds.push(Command::Chrome);
+                }
             }
             if let Some(id) = subscription {
                 if ui
@@ -769,18 +783,37 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
                 age(s.last_switch.filter(|_| confirmed.is_some())),
             );
         });
-        if s.desired {
-            if let Some(error) = selected_id
-                .and_then(|id| s.quality.get(&id))
-                .and_then(|q| q.last_error.as_deref())
+        if let Some(error) = selected_id
+            .and_then(|id| s.quality.get(&id))
+            .and_then(|q| q.last_error.as_deref())
+            .filter(|_| s.current.is_some() || !s.desired)
+        {
+            ui.colored_label(tone(ui.ctx(), WARN), crate::health::short_reason(error));
+            ui.collapsing(tr(ui.ctx(), "Что произошло"), |ui| {
+                ui.label(error);
+            });
+            if !s.desired
+                && s.config.mode == Mode::Manual
+                && s.cores[0]
+                && s.config.settings.core != crate::protocol::CoreChoice::SingBoxDoh
+                && selected.is_some_and(|p| {
+                    p.host.parse::<std::net::IpAddr>().is_err()
+                        && crate::protocol::CoreKind::SingBox.supports(p).is_ok()
+                })
             {
-                ui.colored_label(tone(ui.ctx(), WARN), error);
+                muted(ui, "Можно сменить DNS в настройках sing-box. Сервис doh.pub будет получать имена VPN-серверов по HTTPS.");
                 if ui
-                    .link(tr(ui.ctx(), "Настроить адрес HTTPS-проверки"))
+                    .button(tr(ui.ctx(), "Выбрать DNS doh.pub и повторить"))
                     .clicked()
                 {
-                    destination = Some(Page::Settings);
+                    retry_doh = true;
                 }
+            }
+            if ui
+                .link(tr(ui.ctx(), "Настроить адрес HTTPS-проверки"))
+                .clicked()
+            {
+                destination = Some(Page::Settings);
             }
         }
         ui.horizontal_wrapped(|ui| {
@@ -813,6 +846,10 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
             }
         });
     });
+    if retry_doh {
+        s.config.settings.core = crate::protocol::CoreChoice::SingBoxDoh;
+        cmds.extend([Command::Save, Command::ConnectBrowser]);
+    }
     if subscription.is_some() {
         refresh_feedback(ui, s);
     }
@@ -834,9 +871,7 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
         muted(
             ui,
             match s.config.mode {
-                Mode::Manual => {
-                    "Ручной режим закрепляет профиль. Браузер может использовать его при недоступности адреса проверки."
-                }
+                Mode::Manual => "В ручном режиме клиент подключается только к выбранному серверу.",
                 Mode::Automatic => "Клиент переключается между серверами, отмеченными в списке.",
                 Mode::Backup => {
                     "Переключение только при отказе. Отметьте основной сервер и резервные."

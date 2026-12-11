@@ -84,7 +84,7 @@ pub(crate) async fn compare(
         let result = match health::start_probed(&paths, &server, &options, false).await {
             Ok((mut core, result)) => {
                 core.stop().await;
-                result.map_err(anyhow::Error::msg)
+                Ok(result)
             }
             Err(e) => Err(e),
         };

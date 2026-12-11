@@ -8,7 +8,7 @@ pub async fn verify_chrome_route(profile: &str) {
         .unwrap()
         .join(profile);
     let mut args = chrome::args(&folder);
-    args.retain(|arg| arg != "chrome://version" && arg != "--new-window");
+    args.retain(|arg| arg != "chrome://newtab/" && arg != "--new-window");
     let browser = chrome::discover(&Settings::default()).expect("Google Chrome on Windows runner");
     let output = tokio::time::timeout(
         Duration::from_secs(45),

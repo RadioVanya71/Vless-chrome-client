@@ -25,6 +25,7 @@ use uuid::Uuid;
 pub type Shared = Arc<Mutex<State>>;
 pub enum Command {
     Connect,
+    ConnectBrowser,
     Disconnect,
     CheckAll,
     CompareLocal(u16),
@@ -39,7 +40,7 @@ pub enum Command {
 }
 type ImportResult = (Option<Subscription>, anyhow::Result<ImportReport>);
 type Import = JoinHandle<Vec<ImportResult>>;
-type Connection = JoinHandle<anyhow::Result<(Core, health::Measurement)>>;
+type Connection = JoinHandle<anyhow::Result<(Core, f64)>>;
 fn event(s: &Shared, text: &str) {
     s.lock().unwrap().event(text);
 }
@@ -221,7 +222,17 @@ fn apply_imports(state: &mut State, results: Vec<ImportResult>, manual: bool) ->
     state.pending_checks.retain(|id| server_ids.contains(id));
     pending != state.pending_checks.len()
 }
-pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, path: PathBuf) {
+pub async fn run(state: Shared, rx: mpsc::Receiver<Command>, dir: PathBuf, path: PathBuf) {
+    run_with_browser(state, rx, dir, path, chrome::launch).await;
+}
+
+pub(crate) async fn run_with_browser(
+    state: Shared,
+    mut rx: mpsc::Receiver<Command>,
+    dir: PathBuf,
+    path: PathBuf,
+    launch_browser: impl Fn(&model::Settings, &Path, Ports) -> anyhow::Result<()>,
+) {
     let (ports, rules) = {
         let s = state.lock().unwrap();
         (s.config.settings.ports, s.config.rules.clone())
@@ -279,7 +290,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
     let mut next_check = Instant::now();
     let mut next_active = Instant::now();
     let mut force_all = false;
-    let mut chrome_started = false;
+    let mut open_browser = false;
     let mut limit = state.lock().unwrap().config.settings.concurrency;
     let mut limiter = Arc::new(Semaphore::new(limit));
     let (sample_tx, mut sample_rx) = mpsc::channel::<(u64, health::Sample)>(64);
@@ -290,12 +301,14 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
         let cmd = tokio::select! {c=rx.recv()=>Some(c.unwrap_or(Command::Shutdown)),_=ticker.tick()=>None};
         match cmd {
             Some(Command::Shutdown) => break,
-            Some(Command::Connect) => {
+            Some(connect @ (Command::Connect | Command::ConnectBrowser)) => {
                 manual_retry = None;
                 let mut s = state.lock().unwrap();
                 if !s.proxy_ready {
                     s.event("Проверьте порты прокси и перезапустите клиент");
                 } else if paths.ready(s.config.settings.core) {
+                    open_browser = matches!(connect, Command::ConnectBrowser)
+                        || s.config.settings.launch_chrome;
                     s.desired = true;
                     s.status = "Проверка подключения…".into();
                     next_check = Instant::now();
@@ -308,7 +321,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                     task.abort();
                     state.lock().unwrap().comparing = false;
                 }
-                chrome_started = false;
+                open_browser = false;
                 force_all = false;
                 close_route(&route_tx);
                 abort(&mut round);
@@ -324,6 +337,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                 }
                 let mut s = state.lock().unwrap();
                 s.desired = false;
+                s.last_switch = None;
                 s.current = None;
                 s.core = None;
                 s.probing = false;
@@ -443,10 +457,15 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
             }
             Some(Command::Chrome) => {
                 let c = state.lock().unwrap().config.clone();
-                let connected = state.lock().unwrap().current.is_some();
+                let connected = {
+                    let s = state.lock().unwrap();
+                    s.current
+                        .and_then(|id| s.quality.get(&id))
+                        .is_some_and(|q| q.current_ms.is_some())
+                };
                 if connected {
-                    if chrome::launch(&c.settings, &dir, ports).is_ok() {
-                        chrome_started = true;
+                    if launch_browser(&c.settings, &dir, ports).is_ok() {
+                        open_browser = false;
                     } else {
                         event(&state, "Браузер не запущен. Проверьте путь к EXE");
                     }
@@ -680,7 +699,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                     .record_probe(result, now, &cfg.settings);
             }
             next_active = Instant::now()
-                + Duration::from_secs(if failed && cfg.mode != Mode::Manual {
+                + Duration::from_secs(if failed {
                     2
                 } else {
                     cfg.settings.interval_secs
@@ -716,26 +735,23 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                         s.current = Some(server.id);
                         s.core = Some(core.kind);
                         s.last_switch = Some(now);
-                        let failed = measurement.is_err();
-                        s.status = connection_status(failed).into();
+                        s.status = connection_status(false).into();
                         s.quality.entry(server.id).or_default().record_probe(
-                            measurement,
+                            Ok(measurement),
                             now,
                             &cfg.settings,
                         );
-                        s.event(connection_status(failed));
+                        s.event(connection_status(false));
                     }
                     active = Some((server, core));
                     next_active = Instant::now() + Duration::from_secs(cfg.settings.interval_secs);
                     if let Some((_, j)) = active_probe.take() {
                         j.abort();
                     }
-                    if cfg.settings.launch_chrome && !chrome_started {
-                        if chrome::launch(&cfg.settings, &dir, ports).is_ok() {
-                            chrome_started = true;
-                        } else {
-                            event(&state, "Не удалось открыть браузер автоматически");
-                        }
+                    if std::mem::take(&mut open_browser)
+                        && launch_browser(&cfg.settings, &dir, ports).is_err()
+                    {
+                        event(&state, "Не удалось открыть браузер автоматически");
                     }
                 }
                 failed => {
@@ -745,13 +761,14 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                     };
                     let mut s = state.lock().unwrap();
                     let q = s.quality.entry(server.id).or_default();
-                    if cfg.mode == Mode::Manual {
-                        manual_retry = Some((server.id, Instant::now() + Duration::from_secs(3)));
-                    }
                     q.failed_switches += 1;
                     q.record_probe(Err(reason.clone()), now, &cfg.settings);
                     q.cooldown_until = now + cfg.settings.cooldown_secs;
-                    s.status = "Не удалось подключиться".into();
+                    if cfg.mode == Mode::Manual {
+                        s.desired = false;
+                        open_browser = false;
+                    }
+                    s.status = "Не удалось подтвердить доступ через VPN".into();
                     s.event(&format!("Ошибка подключения: {reason}"));
                     next_check = Instant::now();
                 }
@@ -785,7 +802,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                     .and_then(|id| s.quality.get(&id))
                     .is_some_and(|q| q.failure_streak >= cfg.settings.bad_checks)
             };
-            if core_exited || (cfg.mode != Mode::Manual && offline) || choice != current {
+            if core_exited || offline || choice != current {
                 if current.is_some() {
                     event(
                         &state,
@@ -862,7 +879,7 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
                             Ok(ms) => Ok(ms),
                             Err(failure) => {
                                 let peer = health::peer_diagnostic(&server, &settings).await;
-                                Err(format!("{peer}. {}: {}", kind.label(), failure.reason))
+                                Err(format!("{peer}. {}: {}", kind.label(), failure))
                             }
                         }
                     }),
@@ -950,6 +967,9 @@ pub async fn run(state: Shared, mut rx: mpsc::Receiver<Command>, dir: PathBuf, p
     }
     let mut s = state.lock().unwrap();
     s.proxy_ready = false;
+    s.desired = false;
+    s.current = None;
+    s.core = None;
     s.active_ports = None;
     s.traffic = Default::default();
 }
