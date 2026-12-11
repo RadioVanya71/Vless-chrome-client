@@ -8,6 +8,36 @@ use vless_chrome_client::{
 };
 const URI:&str="vless://00000000-0000-0000-0000-000000000001@example.com:443?type=tcp&security=tls&sni=example.com#%D0%A1%D0%B5%D1%80%D0%B2%D0%B5%D1%80";
 #[test]
+fn doh_is_opt_in_for_domain_peers_and_preserves_tls_and_ip_strategy() {
+    use vless_chrome_client::protocol::{
+        sing_box_configuration, sing_box_with_resolver, CoreChoice,
+    };
+    let ep = Endpoint {
+        port: 11220,
+        username: "u".into(),
+        password: "p".into(),
+    };
+    let mut server =
+        parse_link(&URI.replace("sni=example.com", "sni=front.example&fp=firefox")).unwrap();
+    let normal = sing_box_configuration(&server, &ep);
+    assert!(!normal.to_string().contains("doh.pub"));
+    let build = |s: &_| sing_box_with_resolver(s, &ep, CoreChoice::SingBoxDoh);
+    let config = build(&server);
+    assert_eq!(config["dns"]["servers"][1]["server"], "doh.pub");
+    assert_eq!(config["dns"]["servers"][1]["domain_resolver"], "system");
+    assert_eq!(config["dns"]["servers"][1]["tls"]["insecure"], false);
+    assert_eq!(config["outbounds"][0]["domain_resolver"], "peer-dns");
+    assert_eq!(config["outbounds"][0]["tls"], normal["outbounds"][0]["tls"]);
+    server.domain_strategy = "prefer_ipv4".into();
+    assert_eq!(
+        build(&server)["outbounds"][0]["domain_resolver"],
+        serde_json::json!({"server":"peer-dns","strategy":"prefer_ipv4"})
+    );
+    server.host = "192.0.2.1".into();
+    assert_eq!(build(&server), sing_box_configuration(&server, &ep));
+}
+
+#[test]
 fn direct() {
     let s = parse_link(URI).unwrap();
     assert_eq!(s.name, "Сервер");

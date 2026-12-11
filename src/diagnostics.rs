@@ -67,10 +67,15 @@ pub(crate) async fn compare(
             checks.push(Check::new(name, via_port(port, &settings).await));
         }
     }
-    for (name, choice) in [
-        ("sing-box", CoreChoice::SingBox),
-        ("Xray", CoreChoice::Xray),
-    ] {
+    let candidates: &[(&str, CoreChoice)] = if settings.core.uses_doh(&server) {
+        &[("sing-box · doh.pub", CoreChoice::SingBoxDoh)]
+    } else {
+        &[
+            ("sing-box", CoreChoice::SingBox),
+            ("Xray", CoreChoice::Xray),
+        ]
+    };
+    for &(name, choice) in candidates {
         let _permit = limiter.acquire().await.ok();
         let options = Settings {
             core: choice,
@@ -125,6 +130,7 @@ fn peer(error: &str) -> Option<&'static str> {
         "TCP-порт недоступен",
         "Таймаут TCP",
         "Таймаут DNS сервера",
+        "Резолвер sing-box — doh.pub",
         "DNS сервера недоступен",
         "DNS сервера доступен, транспорт QUIC использует UDP",
     ]

@@ -11,6 +11,9 @@ pub(super) fn english(text: &str) -> &str {
         "События текущего сеанса" => "Events in this session",
         "Пока нет событий." => "No events yet.",
         "Подключить" => "Connect",
+        "sing-box · DNS через doh.pub" => "sing-box · DNS via doh.pub",
+        "Как в NekoRay 4, sing-box отправляет имена VPN-серверов в doh.pub по HTTPS. Для этих серверов Xray отключён, включая сравнение." =>
+            "As in NekoRay 4, sing-box sends VPN server names to doh.pub over HTTPS. This disables Xray for these domains, including comparisons.",
         "Отключить" => "Disconnect",
         "Отключено" => "Disconnected",
         "Отключено: проксируемый трафик заблокирован" => "Disconnected · VPN routes blocked",

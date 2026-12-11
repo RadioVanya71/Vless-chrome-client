@@ -47,7 +47,7 @@ pub async fn start_probed(
     let mut unverified: Option<Core> = None;
     let mut failures = Vec::new();
     for (kind, path) in paths.candidates(settings.core, server)? {
-        let mut core = match Core::start_with(kind, path, server).await {
+        let mut core = match Core::start_for_choice(kind, path, server, settings.core).await {
             Ok(core) => core,
             Err(error) => {
                 failures.push(format!("{}: {error}", kind.label()));
@@ -71,7 +71,7 @@ pub async fn start_probed(
             }
         }
     }
-    let peer = peer_diagnostic(server).await;
+    let peer = peer_diagnostic(server, settings).await;
     let reason = format!("{peer}. {}", failures.join(" · "));
     if let Some(core) = unverified {
         return Ok((core, Err(reason)));
@@ -327,7 +327,10 @@ async fn request(client: &reqwest::Client, url: &str, expected: ExpectedResponse
     Ok(started.elapsed().as_secs_f64() * 1000.0)
 }
 /// Only the configured VLESS peer is contacted here. The website is always probed over SOCKS.
-pub(crate) async fn peer_diagnostic(server: &Server) -> &'static str {
+pub(crate) async fn peer_diagnostic(server: &Server, settings: &Settings) -> &'static str {
+    if settings.core.uses_doh(server) {
+        return "Резолвер sing-box — doh.pub";
+    }
     let addresses = match tokio::time::timeout(
         Duration::from_secs(3),
         tokio::net::lookup_host((server.host.as_str(), server.port)),
@@ -490,7 +493,7 @@ mod tests {
             check_targets(&client, unavailable.as_str(), &backups)
                 .await
                 .expect("the text backup must also go through authenticated SOCKS");
-            assert_eq!(peer_diagnostic(&server).await, "TCP доступен");
+            assert_eq!(peer_diagnostic(&server, &settings).await, "TCP доступен");
             if var == "VLESS_TEST_URI" {
                 let listener = proxy::bind_port(0).await.unwrap();
                 let port = listener.local_addr().unwrap().port();

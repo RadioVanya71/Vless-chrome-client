@@ -1307,10 +1307,18 @@ fn settings(ui: &mut egui::Ui, c: &mut Settings, cmds: &mut Vec<Command>) {
         egui::ComboBox::from_id_salt("core")
             .selected_text(tr(ui.ctx(), c.core.label()))
             .show_ui(ui, |ui| {
-                for kind in [CoreChoice::Auto, CoreChoice::SingBox, CoreChoice::Xray] {
+                for kind in [
+                    CoreChoice::Auto,
+                    CoreChoice::SingBox,
+                    CoreChoice::Xray,
+                    CoreChoice::SingBoxDoh,
+                ] {
                     ui.selectable_value(&mut c.core, kind, tr(ui.ctx(), kind.label()));
                 }
             });
+        if c.core == CoreChoice::SingBoxDoh {
+            muted(ui, "Как в NekoRay 4, sing-box отправляет имена VPN-серверов в doh.pub по HTTPS. Для этих серверов Xray отключён, включая сравнение.");
+        }
         egui::Grid::new("ports").num_columns(2).show(ui, |ui| {
             number!(ui, "SOCKS5 · весь трафик", &mut c.ports.socks, 1024..=65535);
             number!(ui, "HTTP · весь трафик", &mut c.ports.http, 1024..=65535);

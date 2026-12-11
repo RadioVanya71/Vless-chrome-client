@@ -45,7 +45,7 @@ async fn supported_configs_and_core_lifecycle() {
                 CoreKind::Xray => (&["run", "-test", "-config", "stdin:", "-format", "json"][..],
                     protocol::configuration(&server, &endpoint)),
                 CoreKind::SingBox => (&["check", "-c", "stdin"][..],
-                    protocol::sing_box_configuration(&server, &endpoint)),
+                    protocol::sing_box_with_resolver(&server, &endpoint, protocol::CoreChoice::SingBoxDoh)),
             };
             let mut child = protocol::command(&path).args(args).spawn().unwrap();
             child.stdin.take().unwrap().write_all(&serde_json::to_vec(&config).unwrap()).await.unwrap();

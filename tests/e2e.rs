@@ -33,8 +33,14 @@ async fn reality_and_vision_through_gateway() {
     let compatibility = vision.replace("security=reality", "security=tls");
     let compatible_peer = std::env::var("VLESS_QQ_PEER").unwrap() == "compatible";
     let qq = vision.replace("fp=chrome", "fp=qq");
+    let firefox = vision
+        .replace("fp=chrome", "fp=firefox")
+        .replace("@127.0.0.1:", "@localhost:");
     assert_ne!(qq, vision);
-    for (i, uri) in [reality, vision, compatibility, qq].iter().enumerate() {
+    for (i, uri) in [reality, vision, compatibility, qq, firefox]
+        .iter()
+        .enumerate()
+    {
         let s = parse_link(uri).unwrap();
         let core = Core::start(&path, &s).await.unwrap();
         tx.send_replace(Route {
@@ -111,11 +117,13 @@ async fn sing_box_reality_vision_via_http_connect() {
         .timeout(Duration::from_secs(8))
         .build()
         .unwrap();
-    for (generation, key) in ["VLESS_TEST_URI", "VLESS_TEST_VISION_URI"]
-        .iter()
-        .enumerate()
-    {
-        let server = parse_link(&std::env::var(key).unwrap()).unwrap();
+    let reality = std::env::var("VLESS_TEST_URI").unwrap();
+    let vision = std::env::var("VLESS_TEST_VISION_URI").unwrap();
+    let firefox = vision
+        .replace("fp=chrome", "fp=firefox")
+        .replace("@127.0.0.1:", "@localhost:");
+    for (generation, uri) in [reality, vision, firefox].iter().enumerate() {
+        let server = parse_link(uri).unwrap();
         let mut core = Core::start_with(CoreKind::SingBox, &path, &server)
             .await
             .unwrap();
@@ -141,7 +149,7 @@ async fn sing_box_reality_vision_via_http_connect() {
     .unwrap();
     tx.send_replace(Route {
         endpoint: Some(untrusted.endpoint.clone()),
-        generation: 3,
+        generation: 4,
     });
     assert!(client.get(&target).send().await.is_err());
     let fault = tokio::time::timeout(

@@ -932,7 +932,7 @@ pub(crate) async fn run_with_local_client(
                         match health::observed_probe(&ep, &settings, faults).await {
                             Ok(ms) => Ok(ms),
                             Err(failure) => {
-                                let peer = health::peer_diagnostic(&server).await;
+                                let peer = health::peer_diagnostic(&server, &settings).await;
                                 Err(format!("{peer}. {}: {}", kind.label(), failure.reason))
                             }
                         }

@@ -29,6 +29,7 @@ pub enum CoreChoice {
     #[default]
     Auto,
     SingBox,
+    SingBoxDoh,
     Xray,
 }
 
@@ -37,6 +38,7 @@ impl CoreChoice {
         match self {
             Self::Auto => "Авто (sing-box → Xray)",
             Self::SingBox => "sing-box",
+            Self::SingBoxDoh => "sing-box · DNS через doh.pub",
             Self::Xray => "Xray-core",
         }
     }
@@ -44,9 +46,13 @@ impl CoreChoice {
     fn candidates(self) -> &'static [CoreKind] {
         match self {
             Self::Auto => &[CoreKind::SingBox, CoreKind::Xray],
-            Self::SingBox => &[CoreKind::SingBox],
+            Self::SingBox | Self::SingBoxDoh => &[CoreKind::SingBox],
             Self::Xray => &[CoreKind::Xray],
         }
+    }
+
+    pub(crate) fn uses_doh(self, server: &Server) -> bool {
+        self == Self::SingBoxDoh && server.host.parse::<std::net::IpAddr>().is_err()
     }
 }
 
@@ -272,6 +278,10 @@ fn transport_hosts(host: &str) -> Vec<&str> {
 }
 
 pub fn sing_box_configuration(s: &Server, ep: &Endpoint) -> Value {
+    sing_box_with_resolver(s, ep, CoreChoice::SingBox)
+}
+
+pub fn sing_box_with_resolver(s: &Server, ep: &Endpoint, choice: CoreChoice) -> Value {
     let mut tls = json!({"enabled":true, "server_name":s.sni, "insecure":false});
     let fingerprint = s.sing_box_fingerprint();
     if fingerprint != "none" {
@@ -288,8 +298,23 @@ pub fn sing_box_configuration(s: &Server, ep: &Endpoint) -> Value {
         "flow":s.flow.strip_suffix("-udp443").unwrap_or(&s.flow),"network":"tcp","tls":tls,
         "packet_encoding":s.packet_encoding.as_deref().unwrap_or("")
     });
+    let mut resolvers = vec![json!({"type":"local","tag":"system"})];
+    // Only the VLESS peer gets this resolver. Website names stay in SOCKS,
+    // and the DoH service itself uses the system resolver to bootstrap.
+    let resolver = if choice.uses_doh(s) {
+        resolvers.push(json!({
+            "type":"https","tag":"peer-dns","server":"doh.pub",
+            "path":"/dns-query","domain_resolver":"system",
+            "tls":{"enabled":true,"server_name":"doh.pub","insecure":false}
+        }));
+        "peer-dns"
+    } else {
+        "system"
+    };
     if !s.domain_strategy.is_empty() {
-        outbound["domain_resolver"] = json!({"server":"system","strategy":s.domain_strategy});
+        outbound["domain_resolver"] = json!({"server":resolver,"strategy":s.domain_strategy});
+    } else if choice.uses_doh(s) {
+        outbound["domain_resolver"] = json!(resolver);
     }
     let transport = match s.transport.as_str() {
         "ws" => {
@@ -316,7 +341,7 @@ pub fn sing_box_configuration(s: &Server, ep: &Endpoint) -> Value {
     }
     json!({
         "log":{"level":"info"},
-        "dns":{"servers":[{"type":"local","tag":"system"}]},
+        "dns":{"servers":resolvers},
         "inbounds":[{"type":"mixed","tag":"local","listen":"127.0.0.1","listen_port":ep.port,
             "users":[{"username":ep.username,"password":ep.password}]}],
         "outbounds":[outbound],
@@ -448,6 +473,15 @@ impl Core {
     }
 
     pub async fn start_with(kind: CoreKind, path: &Path, server: &Server) -> Result<Self> {
+        Self::start_for_choice(kind, path, server, CoreChoice::Auto).await
+    }
+
+    pub(crate) async fn start_for_choice(
+        kind: CoreKind,
+        path: &Path,
+        server: &Server,
+        choice: CoreChoice,
+    ) -> Result<Self> {
         kind.supports(server)?;
         let mut last_fault = None;
         for _ in 0..3 {
@@ -459,7 +493,7 @@ impl Core {
             };
             let config = match kind {
                 CoreKind::Xray => configuration(server, &ep),
-                CoreKind::SingBox => sing_box_configuration(server, &ep),
+                CoreKind::SingBox => sing_box_with_resolver(server, &ep, choice),
             };
             let bytes = Zeroizing::new(serde_json::to_vec(&config)?);
             drop(config);
