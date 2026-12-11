@@ -112,7 +112,6 @@ sys.stdout.buffer.write(struct.pack('<I',len(reply)) + reply)
     "--headless=new", "--no-sandbox", "--disable-background-networking", "--disable-component-update",
     "--no-first-run", "--no-default-browser-check",
     `--user-data-dir=${userData}`, "--remote-debugging-port=0",
-    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
     `--disable-extensions-except=${extension}`, `--load-extension=${extension}`, "about:blank",
   ], {
     env: {...process.env, XDG_CONFIG_HOME: join(temp, "config"), VLESS_TEST_PORTS: JSON.stringify(ports)},

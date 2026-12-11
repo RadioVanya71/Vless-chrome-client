@@ -102,11 +102,12 @@ pub fn args(profile: &Path) -> Vec<String> {
 }
 
 fn chromium_args(profile: &Path, port: u16) -> Vec<String> {
+    // Chromium sends the destination name in SOCKS5 CONNECT. Do not override
+    // its global resolver or suppress Chrome's startup security warnings.
     vec![
         format!("--user-data-dir={}", profile.display()),
         format!("--proxy-server=socks5://127.0.0.1:{port}"),
         "--proxy-bypass-list=<-loopback>".into(),
-        "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1".into(),
         "--webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
         "--disable-quic".into(),
         "--no-first-run".into(),
@@ -166,6 +167,13 @@ mod tests {
     #[test]
     fn no_direct_fallback() {
         let a = args(Path::new("profile"));
+        assert!(a
+            .iter()
+            .any(|s| s == "--proxy-server=socks5://127.0.0.1:10808"));
+        assert!(!a.iter().any(|s| s.starts_with("--host-resolver-rules")
+            || s.starts_with("--test-type")
+            || s.starts_with("--disable-infobars")));
+        assert!(a.iter().any(|s| s == "--disable-quic"));
         assert!(a.iter().any(|s| s == "--proxy-bypass-list=<-loopback>"));
         assert!(a
             .iter()
