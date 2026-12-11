@@ -102,12 +102,18 @@ async fn retry_addresses(
     for &ip in addresses[1..].iter().chain(&addresses[..1]).take(3) {
         peer.host = ip.to_string();
         for &(kind, path) in candidates {
-            if let Ok(Ok(verified)) = tokio::time::timeout(
+            let result = tokio::time::timeout(
                 Duration::from_secs(settings.timeout_secs.clamp(3, 6)),
                 connect_verified(kind, path, &peer, settings),
             )
-            .await
-            {
+            .await;
+            #[cfg(test)]
+            match &result {
+                Ok(Err(err)) => eprintln!("{} address check: {err}", kind.label()),
+                Err(_) => eprintln!("{} address check timed out", kind.label()),
+                _ => {}
+            }
+            if let Ok(Ok(verified)) = result {
                 return Some((verified.0, verified.1, Some(ip)));
             }
         }
@@ -176,6 +182,9 @@ pub(crate) async fn observed_probe(
     ))
 }
 
+const EARLY_CLOSE: &str = "туннель закрылся до получения ответа HTTPS";
+const NO_RESPONSE: &str = "не получен ответ HTTPS через профиль";
+
 fn request_failure(err: &reqwest::Error) -> &'static str {
     use std::error::Error;
     if err.is_timeout() {
@@ -206,7 +215,7 @@ fn request_failure(err: &reqwest::Error) -> &'static str {
             return "локальный SOCKS5 не открыл туннель к сайту";
         }
         if description.contains("10054") || description.contains("10053") {
-            return "туннель закрылся до получения ответа HTTPS";
+            return EARLY_CLOSE;
         }
         if inner.downcast_ref::<std::io::Error>().is_some_and(|e| {
             matches!(
@@ -224,7 +233,7 @@ fn request_failure(err: &reqwest::Error) -> &'static str {
             || description.contains("tls handshake eof")
             || description.contains("connection reset")
         {
-            return "туннель закрылся до получения ответа HTTPS";
+            return EARLY_CLOSE;
         }
         if description.contains("tls alert")
             || description.contains("tls handshake")
@@ -234,7 +243,7 @@ fn request_failure(err: &reqwest::Error) -> &'static str {
         }
         cause = inner.source();
     }
-    "не получен ответ HTTPS через профиль"
+    NO_RESPONSE
 }
 
 async fn probe_with_client(
@@ -368,11 +377,23 @@ async fn request(client: &reqwest::Client, url: &str, expected: ExpectedResponse
     use reqwest::StatusCode;
 
     let started = Instant::now();
-    let mut response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|err| anyhow::anyhow!(request_failure(&err)))?;
+    // Retry an idempotent probe once if the tunnel closed before headers.
+    // Keep the same proxy, authentication, TLS checks and outer deadline.
+    // Xray can take two seconds to propagate a peer half-close.
+    let mut response = match client.get(url).send().await {
+        Err(err)
+            if started.elapsed() < Duration::from_millis(3500)
+                && request_failure(&err) == EARLY_CLOSE =>
+        {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            match client.get(url).send().await {
+                Err(retry) if request_failure(&retry) == NO_RESPONSE => Err(err),
+                result => result,
+            }
+        }
+        result => result,
+    }
+    .map_err(|err| anyhow::anyhow!(request_failure(&err)))?;
     let status = response.status();
     match expected {
         ExpectedResponse::NoContent => ensure!(

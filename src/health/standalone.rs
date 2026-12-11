@@ -62,6 +62,19 @@ async fn alternate_address_preserves_reality_identity() {
 
 #[tokio::test]
 #[ignore = "requires scripts/e2e.py"]
+async fn early_close_recovers_over_the_same_tunnel() {
+    let (uri, mut settings, path) = fixture();
+    settings.core = CoreChoice::Xray;
+    settings.probe_url = settings.probe_url.replace("generate_204", "reset-once");
+    let server = subscription::parse_link(&uri).unwrap();
+    let (mut verified, _) = connect_verified(CoreKind::Xray, &path, &server, &settings)
+        .await
+        .unwrap();
+    verified.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/e2e.py"]
 async fn subscription_to_browser_without_external_proxy() {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let (uri, settings, path) = fixture();

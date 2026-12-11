@@ -18,6 +18,16 @@ import uuid
 import zipfile
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    timeout = 12
+
+    def handle(self):
+        try:
+            self.connection.do_handshake()
+        except (ssl.SSLError, ConnectionError, TimeoutError):
+            # REALITY fallback and invalid certificate tests stop here.
+            return
+        super().handle()
+
     def do_GET(self):
         if self.path == '/provider':
             if 'Prefer ClashMeta Format' not in self.headers.get('User-Agent', ''):
@@ -36,6 +46,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif self.path == '/reset-once' and not getattr(self.server, 'reset_seen', False):
+            self.server.reset_seen = True
+            self.close_connection = True
         elif self.path == '/once':
             self.send_response(503 if getattr(self.server, 'already_tested', False) else 204)
             self.server.already_tested = True
@@ -120,12 +133,14 @@ def main(qq_peer=None, trust_windows_ca=False):
         context.load_cert_chain(cert, key)
         context.set_alpn_protocols(['h2', 'http/1.1'])
         server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+        # A half-open REALITY fallback must not block accept() for other clients.
+        # Handshake in each handler thread instead.
+        server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         web = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         browser_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         browser_tls.load_cert_chain(peer_cert, peer_key)
-        web.socket = browser_tls.wrap_socket(web.socket, server_side=True)
+        web.socket = browser_tls.wrap_socket(web.socket, server_side=True, do_handshake_on_connect=False)
         threading.Thread(target=web.serve_forever, daemon=True).start()
         tls_port = server.server_port
         values = dict(line.split(': ', 1) for line in subprocess.check_output([xray, 'x25519'], text=True).splitlines() if ': ' in line)
