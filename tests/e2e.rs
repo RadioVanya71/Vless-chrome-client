@@ -283,20 +283,26 @@ async fn manual_route_survives_an_untrusted_probe_site() {
 
     let path = PathBuf::from(std::env::var_os("XRAY_BINARY").unwrap());
     let target = std::env::var("VLESS_TEST_TARGET").unwrap();
-    let server = parse_link(&std::env::var("VLESS_TEST_URI").unwrap()).unwrap();
-    let id = server.id;
+    let uri = std::env::var("VLESS_TEST_URI").unwrap();
+    let mut expired = parse_link(&uri).unwrap();
+    expired.user = uuid::Uuid::new_v4();
+    expired.source = Some(uuid::Uuid::new_v4());
     let settings = Settings {
         launch_chrome: false,
         probe_url: target.clone(),
         ..Settings::default()
     };
-    let config = Config {
-        servers: vec![server],
-        primary: Some(id),
+    let mut config = Config {
+        primary: Some(expired.id),
+        servers: vec![expired],
         mode: Mode::Manual,
         settings,
         ..Config::default()
     };
+    use vless_chrome_client::subscription::{one_profile, select_local_profile};
+    select_local_profile(&mut config, one_profile(&uri).unwrap());
+    let id = config.primary.unwrap();
+    assert_ne!(id, config.servers[0].id);
     let state = Arc::new(Mutex::new(State::new(config)));
     state
         .lock()

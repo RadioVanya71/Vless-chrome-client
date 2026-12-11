@@ -36,6 +36,9 @@ pub(super) fn english(text: &str) -> &str {
         "Клиент переключается между серверами, отмеченными в списке." => "The client switches between servers enabled in the list.",
         "Переключение только при отказе. Отметьте основной сервер и резервные." => "Choose the primary and backup servers for failover.",
         "Добавить сервер" => "Add server",
+        "Импортировать и подключить" => "Import and connect",
+        "Чтобы перенести один сервер, вставьте его ссылку VLESS, Neko Link или экспорт sing-box из NekoBox. Клиент сохранит отдельный профиль и включит ручной режим." =>
+            "Paste a single VLESS link, Neko Link or sing-box export from NekoBox. This saves an independent profile and switches to manual mode.",
         "Выбрать сервер" => "Select server",
         "Выбрать серверы для авто" => "Enable servers for automatic selection",
         "Выбрать основной сервер" => "Select primary server",

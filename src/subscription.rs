@@ -1,4 +1,5 @@
 //! Provider data is never passed through as arbitrary Xray configuration.
+mod neko;
 use crate::model::{Config, Server, UnavailableProfile};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose as b64, Engine};
@@ -11,6 +12,9 @@ use uuid::Uuid;
 const LIMIT: usize = 2 * 1024 * 1024;
 pub fn parse_link(input: &str) -> Result<Server> {
     ensure!(input.len() <= 16384, "Ссылка слишком длинная");
+    if input.starts_with("nekoray://") {
+        return neko::parse(input);
+    }
     let u = Url::parse(input).map_err(|_| anyhow::anyhow!("Некорректная ссылка"))?;
     ensure!(
         u.scheme() == "vless" && u.password().is_none(),
@@ -602,10 +606,35 @@ fn parse_entry(value: &Value) -> Result<Server> {
 }
 
 pub fn compare(server: &Server, reference: &str) -> Result<Vec<&'static str>> {
+    Ok(server.connection_differences(&one_profile(reference)?))
+}
+
+pub fn one_profile(reference: &str) -> Result<Server> {
     ensure!(reference.len() <= LIMIT, "Конфигурация слишком большая");
     let list = entries(reference.trim().trim_start_matches('\u{feff}'))?;
     ensure!(list.len() == 1, "Укажите ровно один рабочий профиль");
-    Ok(server.connection_differences(&parse_entry(&list[0])?))
+    parse_entry(&list[0])
+}
+
+/// Keep a manually chosen local export independent from subscriptions. A
+/// subsequent refresh must never replace it with a similarly named server.
+pub fn select_local_profile(config: &mut Config, mut server: Server) {
+    let existing = config
+        .servers
+        .iter()
+        .find(|old| old.source.is_none() && old.same_endpoint(&server));
+    let id = if let Some(old) = existing {
+        old.id
+    } else {
+        server.source = None;
+        server.auto = false;
+        server.name = format!("NekoBox · {}", server.name);
+        let id = server.id;
+        config.servers.push(server);
+        id
+    };
+    config.primary = Some(id);
+    config.mode = crate::model::Mode::Manual;
 }
 
 pub fn normalize_saved_profiles(c: &mut Config) {
@@ -669,9 +698,9 @@ fn parse_entries(input: &str, show_unavailable: bool) -> Result<ImportReport> {
         "Получена веб-страница вместо подписки"
     );
     let decoded;
-    let is_link_list = input
-        .lines()
-        .any(|line| line.trim_start().starts_with("vless://"));
+    let is_link_list = input.lines().any(|line| {
+        line.trim_start().starts_with("vless://") || line.trim_start().starts_with("nekoray://")
+    });
     let body = if is_link_list || input.starts_with(['[', '{', '"']) {
         input
     } else {
@@ -729,7 +758,8 @@ fn valid_server_name(s: &str) -> bool {
         && (Host::parse(s).is_ok() || s.parse::<std::net::IpAddr>().is_ok())
 }
 fn unavailable_profile(link: &str, index: usize, error: &anyhow::Error) -> UnavailableProfile {
-    let url = (link.len() <= 16384)
+    // Neko links store the entire configuration in the fragment, not a label.
+    let url = (link.len() <= 16384 && link.starts_with("vless://"))
         .then(|| Url::parse(link).ok())
         .flatten();
     let label = url

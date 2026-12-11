@@ -287,7 +287,7 @@ impl App {
                 ui,
                 "Поддерживаются HTTPS, vless:// и списки VLESS в Base64 или JSON.",
             );
-            ui.add(
+            let edit = ui.add(
                 egui::TextEdit::multiline(&mut self.input)
                     .password(!self.reveal)
                     .interactive(!busy)
@@ -295,7 +295,38 @@ impl App {
                     .desired_width(f32::INFINITY)
                     .hint_text(tr(ui.ctx(), "Вставьте ссылку или содержимое подписки")),
             );
+            muted(ui, "Чтобы перенести один сервер, вставьте его ссылку VLESS, Neko Link или экспорт sing-box из NekoBox. Клиент сохранит отдельный профиль и включит ручной режим.");
             ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        !busy
+                            && !s.desired
+                            && s.proxy_ready
+                            && !self.input.trim().is_empty()
+                            && !self.input.trim().starts_with("https://"),
+                        egui::Button::new(tr(ui.ctx(), "Импортировать и подключить")),
+                    )
+                    .clicked()
+                {
+                    match crate::subscription::one_profile(&self.input) {
+                        Ok(profile) => {
+                            crate::subscription::select_local_profile(&mut s.config, profile);
+                            s.import_feedback = None;
+                            self.input.zeroize();
+                            self.reveal = false;
+                            if let Some(mut history) = egui::TextEdit::load_state(ui.ctx(), edit.id)
+                            {
+                                history.clear_undoer();
+                                history.store(ui.ctx(), edit.id);
+                            }
+                            self.page = Page::Connection;
+                            cmds.extend([Command::Save, Command::Connect]);
+                        }
+                        Err(error) => {
+                            s.import_feedback = Some(ImportFeedback::Failure(error.to_string()))
+                        }
+                    }
+                }
                 if ui
                     .add_enabled(
                         !busy && !self.input.trim().is_empty(),
@@ -305,6 +336,10 @@ impl App {
                 {
                     s.import_feedback = None;
                     self.awaiting_import = true;
+                    if let Some(mut history) = egui::TextEdit::load_state(ui.ctx(), edit.id) {
+                        history.clear_undoer();
+                        history.store(ui.ctx(), edit.id);
+                    }
                     cmds.push(Command::Import(self.input.clone()));
                 }
                 if busy || self.awaiting_import {
@@ -313,7 +348,9 @@ impl App {
                 }
             });
             let input = self.input.trim();
-            if input.starts_with("vless://") && input.lines().count() == 1 {
+            if (input.starts_with("vless://") || input.starts_with("nekoray://"))
+                && input.lines().count() == 1
+            {
                 ui.collapsing(
                     "Сравнить с основным сервером",
                     |ui| {

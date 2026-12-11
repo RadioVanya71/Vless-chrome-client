@@ -15,6 +15,53 @@ fn direct() {
     assert_eq!(s.sni, "example.com");
 }
 #[test]
+fn import_neko_and_connect_separately_from_the_subscription() {
+    use base64::engine::general_purpose::URL_SAFE;
+    use vless_chrome_client::subscription::{one_profile, select_local_profile};
+    let profile = serde_json::json!({
+        "_v":0, "name":"Ready", "addr":"example.com", "port":443,
+        "pass":"00000000-0000-0000-0000-000000000002","flow":"xtls-rprx-vision",
+        "stream":{"net":"tcp","sec":"tls","utls":"firefox","sni":"front.example",
+        "insecure":false,"pbk":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "sid":"ab12","mux_s":0,"ed_len":0}
+    });
+    let link =
+        |p: &serde_json::Value| format!("nekoray://vless#{}", URL_SAFE.encode(p.to_string()));
+    let server = one_profile(&link(&profile)).unwrap();
+    assert_eq!(server.security, "reality");
+    assert_eq!(server.sni, "front.example");
+    assert_eq!(server.short_id, "ab12");
+    assert_eq!(server.fingerprint, "firefox");
+    assert_eq!(server.flow, "xtls-rprx-vision");
+    let source = Some(Uuid::new_v4());
+    let mut c = Config::default();
+    merge(&mut c, parse(URI).unwrap(), source);
+    select_local_profile(&mut c, server);
+    let selected = c.primary;
+    select_local_profile(&mut c, one_profile(&link(&profile)).unwrap());
+    merge(&mut c, parse(URI).unwrap(), source);
+    assert_eq!(c.primary, selected);
+    assert_eq!(c.servers.len(), 2);
+    assert!(c
+        .servers
+        .iter()
+        .any(|s| Some(s.id) == selected && s.source.is_none() && !s.auto));
+    for (field, val) in [
+        ("insecure", serde_json::json!(true)),
+        ("mux_s", serde_json::json!(1)),
+    ] {
+        let mut bad = profile.clone();
+        bad["stream"][field] = val;
+        assert!(one_profile(&link(&bad)).is_err());
+    }
+    let mut bad = profile.clone();
+    bad["c_out"] = "unsafe".into();
+    let report = parse_manual(&link(&bad)).unwrap();
+    assert!(report.servers.is_empty());
+    assert_eq!(report.unavailable[0].label, "Профиль 1");
+    assert!(report.unavailable[0].address.is_empty());
+}
+#[test]
 fn omitted_fp_uses_neko_defaults_only_for_sing_box() {
     use vless_chrome_client::protocol::sing_box_configuration;
     let ep = Endpoint {
