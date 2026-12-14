@@ -35,11 +35,12 @@ enum ExpectedResponse {
 }
 
 pub type Measurement = std::result::Result<f64, String>;
-pub type Sample = (
-    Uuid,
-    std::result::Result<(f64, crate::model::VerifiedRoute), String>,
-    u64,
-);
+pub(crate) struct Sample {
+    pub id: Uuid,
+    pub result: std::result::Result<(f64, crate::model::VerifiedRoute), String>,
+    pub checked_at: u64,
+    pub permit: tokio::sync::OwnedSemaphorePermit,
+}
 
 async fn connect_verified(
     kind: CoreKind,
@@ -519,7 +520,10 @@ pub(crate) async fn round(
         let settings = settings.clone();
         let limiter = limiter.clone();
         async move {
-            let _permit = limiter.acquire_owned().await.ok();
+            let permit = limiter
+                .acquire_owned()
+                .await
+                .expect("probe limiter stays open");
             let work = async {
                 let (mut core, result, route) = plan.connect(&paths, &s, &settings).await?;
                 core.stop().await;
@@ -530,7 +534,14 @@ pub(crate) async fn round(
                 Ok(result) => result.map_err(|err| err.to_string()),
                 Err(_) => Err("Истекло время запуска и проверки профиля".into()),
             };
-            (s.id, result, crate::model::now())
+            // Let the owner give this slot to an immediate connection before
+            // another slow probe can take it (especially at concurrency 1).
+            Sample {
+                id: s.id,
+                result,
+                checked_at: crate::model::now(),
+                permit,
+            }
         }
     }))
     .buffer_unordered(concurrency)

@@ -282,7 +282,7 @@ pub(crate) async fn run_with_browser(
             s.event("Ядро отсутствует или версия не совпадает");
         }
     }
-    let mut previous_mode = state.lock().unwrap().config.mode;
+    let mut providers = health::compatibility::Providers::default();
     let mut previous_probe = {
         let s = state.lock().unwrap();
         (
@@ -303,6 +303,7 @@ pub(crate) async fn run_with_browser(
     let mut next_check = Instant::now();
     let mut next_active = Instant::now();
     let mut force_all = false;
+    let mut verified_changed = false;
     let mut open_browser = false;
     let mut browser_check: Option<(u64, JoinHandle<health::Measurement>)> = None;
     let mut limit = state.lock().unwrap().config.settings.concurrency;
@@ -321,6 +322,9 @@ pub(crate) async fn run_with_browser(
                 if !s.proxy_ready {
                     s.event("Проверьте порты прокси и перезапустите клиент");
                 } else if paths.ready(s.config.settings.core) {
+                    if round.is_none() {
+                        providers = Default::default();
+                    }
                     if s.config.mode == Mode::Manual {
                         abort(&mut round);
                         force_all = false;
@@ -338,6 +342,7 @@ pub(crate) async fn run_with_browser(
                 }
             }
             Some(Command::Disconnect) => {
+                providers = Default::default();
                 if let Some((_, _, task)) = comparison.take() {
                     task.abort();
                     state.lock().unwrap().comparing = false;
@@ -368,6 +373,7 @@ pub(crate) async fn run_with_browser(
             }
             Some(Command::CheckAll) => {
                 if paths.ready(state.lock().unwrap().config.settings.core) {
+                    providers = Default::default();
                     force_all = true;
                     next_check = Instant::now();
                     next_active = Instant::now();
@@ -419,6 +425,9 @@ pub(crate) async fn run_with_browser(
                 let probe = {
                     let mut s = state.lock().unwrap();
                     s.config.settings.normalize();
+                    if s.desired && s.current.is_none() && s.config.mode != Mode::Manual {
+                        next_check = Instant::now();
+                    }
                     (
                         s.config.settings.probe_url.clone(),
                         s.config.settings.check_page,
@@ -583,6 +592,7 @@ pub(crate) async fn run_with_browser(
                 }
                 s.event(message);
             }
+            providers = Default::default();
             manual_import = false;
             save(&state, &dir);
             next_check = Instant::now();
@@ -600,7 +610,7 @@ pub(crate) async fn run_with_browser(
             };
             importer = update(&state, due);
         }
-        let cfg = state.lock().unwrap().config.clone();
+        let mut cfg = state.lock().unwrap().config.clone();
         if let Some((id, generation, task)) = &comparison {
             let selected = state.lock().unwrap().current.or(cfg.primary);
             if Some(*id) != selected
@@ -656,12 +666,9 @@ pub(crate) async fn run_with_browser(
                 s.id == server.id && s.same_endpoint(server) && (cfg.mode == Mode::Manual || s.auto)
             })
         };
-        let leaving_manual = previous_mode == Mode::Manual && cfg.mode != Mode::Manual;
-        previous_mode = cfg.mode;
-        if active
-            .as_ref()
-            .is_some_and(|(s, _)| !allowed(s) || leaving_manual)
-        {
+        // An already verified manual connection remains valid if explicitly
+        // enabled for automatic use. Changing mode alone must not tear it down.
+        if active.as_ref().is_some_and(|(s, _)| !allowed(s)) {
             close_route(&route_tx);
             if let Some((_, task)) = active_probe.take() {
                 task.abort();
@@ -676,12 +683,22 @@ pub(crate) async fn run_with_browser(
             next_check = Instant::now();
         }
         if switching.as_ref().is_some_and(|(s, _)| {
-            leaving_manual || !allowed(s) || (cfg.mode == Mode::Manual && cfg.primary != Some(s.id))
+            !allowed(s) || (cfg.mode == Mode::Manual && cfg.primary != Some(s.id))
         }) {
             let (_, j) = switching.take().unwrap();
             j.abort();
         }
-        while let Ok((e, (id, result, checked_at))) = sample_rx.try_recv() {
+        let mut available_slot = None;
+        while let Ok((e, sample)) = sample_rx.try_recv() {
+            let health::Sample {
+                id,
+                result,
+                checked_at,
+                permit,
+            } = sample;
+            if e == epoch && result.is_ok() {
+                available_slot = Some(permit);
+            }
             if e == epoch {
                 state.lock().unwrap().pending_checks.remove(&id);
             }
@@ -696,6 +713,9 @@ pub(crate) async fn run_with_browser(
                     .is_none_or(|t| t <= checked_at)
                 {
                     let ms = result.map(|(ms, route)| {
+                        // Selection below can use this result on the very same tick.
+                        verified_changed |= cfg.verified.get(&id) != Some(&route);
+                        cfg.verified.insert(id, route.clone());
                         s.config.verified.insert(id, route);
                         ms
                     });
@@ -736,12 +756,18 @@ pub(crate) async fn run_with_browser(
             s.pending_checks.clear();
             next_check = Instant::now() + Duration::from_secs(cfg.settings.interval_secs);
         }
+        // Persist newly tested parameters once per batch, even when the user
+        // does not connect until the next application start.
+        if round.is_none() && std::mem::take(&mut verified_changed) {
+            save(&state, &dir);
+        }
         if round.is_none()
             && active_probe.is_none()
             && switching.is_none()
             && cfg.settings.concurrency != limit
         {
             limit = cfg.settings.concurrency;
+            available_slot = None;
             limiter = Arc::new(Semaphore::new(limit));
         }
         if switching.as_ref().is_some_and(|(_, j)| j.is_finished()) {
@@ -896,14 +922,16 @@ pub(crate) async fn run_with_browser(
                     if !cooled {
                         let paths = paths.clone();
                         let settings = cfg.settings.clone();
-                        let manual = cfg.mode == Mode::Manual;
                         let target = server.clone();
-                        let plan = health::compatibility::Plan::new(&cfg, manual);
+                        let plan = providers.plan(&cfg);
                         let limiter = limiter.clone();
                         switching = Some((
                             server,
                             tokio::spawn(async move {
-                                let _permit = limiter.acquire_owned().await?;
+                                let _permit = match available_slot {
+                                    Some(slot) => slot,
+                                    None => limiter.acquire_owned().await?,
+                                };
                                 plan.connect(&paths, &target, &settings).await
                             }),
                         ));
@@ -913,8 +941,15 @@ pub(crate) async fn run_with_browser(
                         state.lock().unwrap().status = "Ожидание повторного подключения".into();
                     }
                 } else {
-                    state.lock().unwrap().status =
-                        "Нет доступных разрешённых серверов; трафик заблокирован".into();
+                    let mut s = state.lock().unwrap();
+                    s.status = if !cfg.servers.iter().any(|v| v.auto) && cfg.mode != Mode::Manual {
+                        "Отметьте серверы в столбце «Авто»"
+                    } else if s.probing || Instant::now() >= next_check {
+                        "Проверка доступных серверов…"
+                    } else {
+                        "Нет доступных серверов. Проверка повторится автоматически"
+                    }
+                    .into();
                 }
             }
         }
@@ -987,11 +1022,23 @@ pub(crate) async fn run_with_browser(
                             s.current = None;
                             s.core = None;
                             s.last_switch = None;
-                            s.desired = false;
+                            if s.config.mode == Mode::Manual {
+                                s.desired = false;
+                            } else {
+                                // Keep the launch request pending until an allowed
+                                // replacement passes the browser gateway too.
+                                let until = now + s.config.settings.cooldown_secs;
+                                let q = s.quality.entry(server.id).or_default();
+                                q.cooldown_until = until;
+                                q.failed_switches += 1;
+                                open_browser = true;
+                                next_check = Instant::now();
+                            }
                             if let Some((_, task)) = active_probe.take() {
                                 task.abort();
                             }
                             active.take();
+                            continue;
                         }
                     }
                 }
@@ -1014,12 +1061,13 @@ pub(crate) async fn run_with_browser(
             }
         }
         if core_ok
+            && browser_check.is_none()
             && round.is_none()
             && switching.is_none()
             && Instant::now() >= next_check
             && (desired || force_all)
         {
-            let servers = cfg
+            let mut servers = cfg
                 .servers
                 .iter()
                 .filter(|s| {
@@ -1039,14 +1087,16 @@ pub(crate) async fn run_with_browser(
                 })
                 .cloned()
                 .collect::<Vec<_>>();
-            let explicit = force_all;
+            if !force_all && cfg.mode != Mode::Manual {
+                servers.sort_by_key(|s| !cfg.verified.contains_key(&s.id));
+            }
             force_all = false;
             next_check = Instant::now() + Duration::from_secs(cfg.settings.interval_secs);
             if !servers.is_empty() {
                 state.lock().unwrap().pending_checks = servers.iter().map(|s| s.id).collect();
                 round = Some(tokio::spawn(health::round(
                     paths.clone(),
-                    health::compatibility::Plan::new(&cfg, explicit),
+                    providers.plan(&cfg),
                     servers,
                     cfg.settings.clone(),
                     limiter.clone(),

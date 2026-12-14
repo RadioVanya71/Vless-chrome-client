@@ -80,11 +80,13 @@ async fn subscription_to_browser_without_external_proxy() {
     let (uri, settings, path) = fixture();
     let browser_ca = std::fs::read(std::env::var_os("VLESS_BROWSER_CA").unwrap()).unwrap();
     let subscription = STANDARD.encode(uri.replace("@127.0.0.1:", "@localhost:"));
-    for (choice, kind, recover) in [
-        (CoreChoice::SingBox, CoreKind::SingBox, false),
-        (CoreChoice::Xray, CoreKind::Xray, false),
-        (CoreChoice::SingBox, CoreKind::SingBox, true),
-        (CoreChoice::Xray, CoreKind::Xray, true),
+    for (choice, kind, recover, automatic) in [
+        (CoreChoice::SingBox, CoreKind::SingBox, false, false),
+        (CoreChoice::Xray, CoreKind::Xray, false, false),
+        (CoreChoice::SingBox, CoreKind::SingBox, true, false),
+        (CoreChoice::Xray, CoreKind::Xray, true, false),
+        (CoreChoice::SingBox, CoreKind::SingBox, true, true),
+        (CoreChoice::Xray, CoreKind::Xray, true, true),
     ] {
         if kind == CoreKind::SingBox && std::env::var_os("SING_BOX_BINARY").is_none() {
             continue;
@@ -101,6 +103,11 @@ async fn subscription_to_browser_without_external_proxy() {
         subscription::merge_import(&mut config, report, Some(source));
         let id = config.primary.unwrap();
         let expected = config.servers[0].clone();
+        if automatic {
+            config.mode = crate::model::Mode::Automatic;
+            config.settings.concurrency = 1;
+            config.servers[0].auto = true;
+        }
         if recover {
             config.servers[0].name = "Test-DE".into();
             config.servers[0].user = Uuid::new_v4();
@@ -127,7 +134,9 @@ async fn subscription_to_browser_without_external_proxy() {
                 Ok(())
             },
         ));
-        if recover {
+        // Automatic must work on a cold start, without CheckAll or a
+        // previously verified route and with only one permit.
+        if recover && !automatic {
             tx.send(Command::CheckAll).await.unwrap();
             tokio::time::timeout(Duration::from_secs(60), async {
                 loop {
@@ -209,7 +218,7 @@ async fn subscription_to_browser_without_external_proxy() {
         assert_eq!(client.get(&remote_name).send().await.unwrap().status(), 200);
         #[cfg(windows)]
         crate::browser_fixture::verify_chrome_route(&format!(
-            "standalone-{}-{recover}",
+            "standalone-{}-{recover}-{automatic}",
             kind.label()
         ))
         .await;
@@ -224,7 +233,7 @@ async fn subscription_to_browser_without_external_proxy() {
         assert!(client.get(&settings.probe_url).send().await.is_err());
         assert!(launches.try_recv().is_err());
         #[cfg(windows)]
-        if recover && kind == CoreKind::Xray {
+        if recover && kind == CoreKind::Xray && !automatic {
             crate::browser_fixture::verify_browser_isolation().await;
         }
         tx.send(Command::Shutdown).await.unwrap();
@@ -253,7 +262,7 @@ async fn chrome_retry_recovers_qq_rejection_without_editing_the_original() {
         .await
         .is_err());
     settings.allow_chrome_tls = true;
-    let plan = compatibility::Plan::new(&Config::default(), false);
+    let plan = compatibility::Providers::default().plan(&Config::default());
     let (mut verified, _, route) = plan.connect(&paths, &original, &settings).await.unwrap();
     let copy = route.profile.unwrap();
     assert_eq!(original.fingerprint, "qq");
@@ -309,6 +318,70 @@ async fn one_private_success_cannot_launch_browser_after_gateway_failure() {
     })
     .await
     .expect("the second request through the public port must reject a 503");
+    tx.send(Command::Shutdown).await.unwrap();
+    worker.await.unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/e2e.py"]
+async fn automatic_retries_browser_gateway_with_next_allowed_server() {
+    use crate::model::{now, Mode};
+    let (uri, mut settings, path) = fixture();
+    settings.core = CoreChoice::Xray;
+    settings.probe_url = settings.probe_url.replace("generate_204", "gateway-retry");
+    // Two authorized records for the fixture, plus a faster unmarked record.
+    let mut first = subscription::parse_link(&uri).unwrap();
+    first.auto = true;
+    let mut second = subscription::parse_link(&uri.replace("fp=firefox", "fp=chrome")).unwrap();
+    second.auto = true;
+    let excluded = subscription::parse_link(&uri).unwrap();
+    let ids = [first.id, second.id, excluded.id];
+    let mut state = State::new(Config {
+        settings: settings.clone(),
+        mode: Mode::Automatic,
+        servers: vec![first, second, excluded],
+        ..Config::default()
+    });
+    for (id, ms) in ids.into_iter().zip([10., 50., 1.]) {
+        state
+            .quality
+            .entry(id)
+            .or_default()
+            .record(Some(ms), now(), &settings);
+    }
+    let dir = std::env::temp_dir().join(format!("vless-{}", ids[0]));
+    std::fs::create_dir(&dir).unwrap();
+    let state = Arc::new(Mutex::new(state));
+    let (tx, rx) = mpsc::channel(8);
+    let (opened, mut launches) = mpsc::unbounded_channel();
+    let worker = tokio::spawn(failover::run_with_browser(
+        state.clone(),
+        rx,
+        dir.clone(),
+        path,
+        move |_, _, _| {
+            opened.send(()).unwrap();
+            Ok(())
+        },
+    ));
+    tx.send(Command::ConnectBrowser).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), launches.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    {
+        let s = state.lock().unwrap();
+        assert_eq!(s.current, Some(ids[1]));
+        assert!(s.quality[&ids[0]].cooldown_until > now());
+        assert!(s.quality[&ids[0]]
+            .last_error
+            .as_ref()
+            .unwrap()
+            .contains("503"));
+        assert!(!s.config.verified.contains_key(&ids[2]));
+        assert!(launches.try_recv().is_err());
+    }
     tx.send(Command::Shutdown).await.unwrap();
     worker.await.unwrap();
     std::fs::remove_dir_all(dir).unwrap();

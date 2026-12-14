@@ -1,5 +1,5 @@
 //! One connection path for the server list, browser and automatic mode.
-//! A batch can request an alternative format at most once per subscription.
+//! Share format negotiation across probes and connections for the same subscription.
 use super::*;
 use crate::{
     model::{Config, VerifiedRoute},
@@ -28,38 +28,47 @@ fn matching_peer(selected: &Server, servers: &[Server]) -> Result<Server> {
 
 struct Provider {
     url: String,
-    response: OnceCell<Result<subscription::ImportReport>>,
+    response: OnceCell<(Instant, Result<subscription::ImportReport>)>,
+}
+
+// Keep full provider responses in memory only. Do not fetch a subscription
+// on every monitoring interval, even if several of its servers are down.
+#[derive(Default)]
+pub(crate) struct Providers(HashMap<Uuid, Arc<Provider>>);
+
+impl Providers {
+    pub fn plan(&mut self, cfg: &Config) -> Plan {
+        self.0.retain(|id, entry| {
+            cfg.subscriptions
+                .iter()
+                .any(|s| s.id == *id && s.url == entry.url)
+                && entry.response.get().is_none_or(|(at, result)| {
+                    result.is_ok() || at.elapsed() < Duration::from_secs(120)
+                })
+        });
+        for sub in &cfg.subscriptions {
+            self.0.entry(sub.id).or_insert_with(|| {
+                Arc::new(Provider {
+                    url: sub.url.clone(),
+                    response: OnceCell::new(),
+                })
+            });
+        }
+        Plan {
+            verified: cfg.verified.clone(),
+            providers: self.0.clone(),
+        }
+    }
 }
 
 pub(crate) struct Plan {
     verified: HashMap<Uuid, VerifiedRoute>,
-    providers: HashMap<Uuid, Provider>,
+    providers: HashMap<Uuid, Arc<Provider>>,
 }
 
 pub(crate) type Connection = (Core, f64, VerifiedRoute);
 
 impl Plan {
-    pub fn new(cfg: &Config, interactive: bool) -> Self {
-        let providers = cfg
-            .subscriptions
-            .iter()
-            .filter(|_| interactive)
-            .map(|s| {
-                (
-                    s.id,
-                    Provider {
-                        url: s.url.clone(),
-                        response: OnceCell::new(),
-                    },
-                )
-            })
-            .collect();
-        Self {
-            verified: cfg.verified.clone(),
-            providers,
-        }
-    }
-
     pub async fn connect(
         &self,
         paths: &CorePaths,
@@ -89,9 +98,12 @@ impl Plan {
         if let Some(provider) = original.source.and_then(|id| self.providers.get(&id)) {
             let response = provider
                 .response
-                .get_or_init(|| subscription::download_meta(&provider.url, settings))
+                .get_or_init(|| async {
+                    let result = subscription::download_meta(&provider.url, settings).await;
+                    (Instant::now(), result)
+                })
                 .await;
-            match response {
+            match &response.1 {
                 Ok(report) => {
                     if let Ok(candidate) = matching_peer(original, &report.servers) {
                         if !original.same_endpoint(&candidate) && !peer.same_endpoint(&candidate) {
@@ -194,6 +206,37 @@ async fn trial(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn same_subscription_shares_one_request_but_rotation_invalidates_it() {
+        let id = Uuid::new_v4();
+        let mut cfg = Config::default();
+        cfg.subscriptions.push(crate::model::Subscription {
+            id,
+            name: "test".into(),
+            url: "https://provider.test/a".into(),
+            last_attempt: 0,
+            last_success: 0,
+        });
+        let mut cache = Providers::default();
+        let first = cache.plan(&cfg);
+        let same = cache.plan(&cfg);
+        assert!(Arc::ptr_eq(&first.providers[&id], &same.providers[&id]));
+        cfg.subscriptions[0].url = "https://provider.test/b".into();
+        let changed = cache.plan(&cfg);
+        assert!(!Arc::ptr_eq(&changed.providers[&id], &first.providers[&id]));
+        assert!(changed.providers[&id]
+            .response
+            .set((
+                Instant::now() - Duration::from_secs(121),
+                Err(anyhow::anyhow!("offline"))
+            ))
+            .is_ok());
+        let retry = cache.plan(&cfg);
+        assert!(retry.providers[&id].response.get().is_none());
+        cfg.subscriptions.clear();
+        assert!(cache.plan(&cfg).providers.is_empty());
+    }
+
     #[test]
     fn refuses_ambiguous_names_downgrades_and_changed_peers() {
         let s = subscription::parse_link("vless://00000000-0000-0000-0000-000000000001@edge.test:443?security=tls&flow=xtls-rprx-vision#Same").unwrap();

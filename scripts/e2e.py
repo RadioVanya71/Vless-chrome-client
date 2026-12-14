@@ -49,6 +49,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif self.path == '/reset-once' and not getattr(self.server, 'reset_seen', False):
             self.server.reset_seen = True
             self.close_connection = True
+        elif self.path == '/gateway-retry':
+            self.server.probes = getattr(self.server, 'probes', 0) + 1
+            self.send_response(503 if self.server.probes == 2 else 204)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
         elif self.path == '/once':
             self.send_response(503 if getattr(self.server, 'already_tested', False) else 204)
             self.server.already_tested = True

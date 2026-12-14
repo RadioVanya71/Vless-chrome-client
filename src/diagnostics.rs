@@ -202,6 +202,7 @@ pub(crate) fn report(s: &State, selected_only: bool) -> Value {
         }
         let mut row = profile_info(server);
         row["profile"] = json!(i + 1);
+        row["auto"] = json!(server.auto);
         if let Some(route) = s.config.verified.get(&server.id) {
             row["last_verified_core"] = json!(route.core.map(|kind| kind.label()));
             if let Some(profile) = &route.profile {
@@ -236,6 +237,7 @@ pub(crate) fn report(s: &State, selected_only: bool) -> Value {
         "core":s.core.map(|c| c.label()), "core_choice":s.config.settings.core,
         "active_profile":index(s.current), "primary_profile":index(s.config.primary),
         "connection_requested":s.desired, "mode":s.config.mode,
+        "auto_enabled":servers.iter().filter(|v| v.auto).count(),
         "sing_box_ready":s.cores[0], "xray_ready":s.cores[1],
         "ports":s.active_ports, "profiles":profiles, "comparison":comparison,
         "custom_probe":s.config.settings.probe_url.trim() != health::DEFAULT_PROBE || s.config.settings.check_page,
@@ -272,6 +274,8 @@ mod tests {
             "TCP доступен. sing-box: hidden SOCKS5: узел недоступен · Xray: hidden. Ядро во время проверки: VLESS: нет первого байта ответа".into());
         let report = report(&state, false);
         let row = &report["profiles"][0];
+        assert_eq!(row["auto"], false);
+        assert_eq!(report["auto_enabled"], 0);
         assert_eq!(row["cores"]["sing-box"], "SOCKS5: узел недоступен");
         assert_eq!(row["cores"]["Xray"], "VLESS: нет первого байта ответа");
         assert_eq!(row["peer"], "TCP доступен");
