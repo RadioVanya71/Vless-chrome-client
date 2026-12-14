@@ -48,15 +48,25 @@ jobs:
       - name: Build portable application
         shell: pwsh
         run: ./scripts/build-portable.ps1
+      - name: Stage files for a single ZIP per download
+        shell: pwsh
+        run: |
+          Expand-Archive -LiteralPath dist/VLESS-Chrome-Client-Windows-x64.zip -DestinationPath dist/portable
+          $app = 'dist/portable/VLESS-Chrome-Client-Windows-x64'
+          foreach ($file in 'vless-chrome-client.exe','xray.exe','sing-box.exe','extension/manifest.json','SHA256SUMS.txt') {
+            if (!(Test-Path -LiteralPath "$app/$file" -PathType Leaf)) { throw "Missing $file" }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: VLESS-Chrome-Client-Windows-x64
-          path: dist/VLESS-Chrome-Client-Windows-x64.zip
-          compression-level: 0
+          path: dist/portable/VLESS-Chrome-Client-Windows-x64/
+          compression-level: 6
+          include-hidden-files: true
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: VLESS-Chrome-Extension
-          path: dist/VLESS-Chrome-Extension.zip
-          compression-level: 0
+          path: dist/portable/VLESS-Chrome-Client-Windows-x64/extension/
+          compression-level: 6
+          include-hidden-files: true
           if-no-files-found: error
