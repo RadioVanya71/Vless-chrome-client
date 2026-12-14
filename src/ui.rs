@@ -613,24 +613,18 @@ fn traffic_bar(ctx: &egui::Context, rates: &crate::traffic::Rates, language: Lan
         .show(ctx, |ui| {
             let layout = egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true);
             ui.with_layout(layout, |ui| {
-                for (label, rate) in [("Напрямую", rates.direct), ("Через VPN", rates.vpn)]
-                {
-                    let down = format_rate(rate.download, language);
-                    let up = format_rate(rate.upload, language);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(format!(
-                                "{}  {} {down}  {} {up}",
-                                tr(ctx, label),
-                                tr(ctx, "Приём"),
-                                tr(ctx, "Отдача"),
-                            ))
-                            .size(12.0),
-                        )
-                        .extend(),
-                    )
-                    .on_hover_text(tr(ctx, "Трафик приложений через локальный прокси"));
-                }
+                let down = format_rate(rates.vpn.download, language);
+                let up = format_rate(rates.vpn.upload, language);
+                ui.label(
+                    RichText::new(format!(
+                        "{}  {} {down}  {} {up}",
+                        tr(ctx, "Через VPN"),
+                        tr(ctx, "Приём"),
+                        tr(ctx, "Отдача"),
+                    ))
+                    .size(12.0),
+                )
+                .on_hover_text(tr(ctx, "Трафик приложений через локальный прокси"));
             });
         });
 }
@@ -688,13 +682,24 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
         "VPN откроется в отдельном окне браузера. Системный прокси Windows не изменится.",
     );
     let mut destination = None;
+    let automatic = s.config.mode == Mode::Automatic;
     let selected = s
         .current
-        .or(s.config.primary)
+        .or(if automatic { None } else { s.config.primary })
         .and_then(|id| s.config.servers.iter().find(|server| server.id == id));
-    let subscription = selected.and_then(|server| server.source);
+    let subscription = selected.and_then(|server| server.source).or_else(|| {
+        (automatic && s.current.is_none() && s.config.subscriptions.len() == 1)
+            .then(|| s.config.subscriptions[0].id)
+    });
     let selected_id = selected.map(|server| server.id);
-    let label = selected.map_or("Сервер не выбран", |server| server.label());
+    let label = selected.map_or(
+        if automatic {
+            "Автоматический выбор"
+        } else {
+            "Сервер не выбран"
+        },
+        |server| server.label(),
+    );
     let mut retry_doh = false;
     card(ui, HERO, |ui| {
         let confirmed = s
@@ -861,11 +866,31 @@ fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Opti
         if old != s.config.mode {
             cmds.push(Command::Save);
         }
+        if s.config.mode == Mode::Automatic && !s.config.servers.is_empty() {
+            let count = s.config.servers.iter().filter(|v| v.auto).count();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "{} {count} / {}",
+                    tr(ui.ctx(), "Разрешено серверов"),
+                    s.config.servers.len()
+                ));
+                if count < s.config.servers.len()
+                    && ui.button(tr(ui.ctx(), "Разрешить все для авто")).clicked()
+                {
+                    for server in &mut s.config.servers {
+                        server.auto = true;
+                    }
+                    cmds.push(Command::Save);
+                }
+            });
+        }
         muted(
             ui,
             match s.config.mode {
                 Mode::Manual => "В ручном режиме клиент подключается только к выбранному серверу.",
-                Mode::Automatic => "Клиент переключается между серверами, отмеченными в списке.",
+                Mode::Automatic => {
+                    "Клиент сам проверит серверы с отметкой «Авто» и выберет доступный."
+                }
                 Mode::Backup => {
                     "Переключение только при отказе. Отметьте основной сервер и резервные."
                 }
