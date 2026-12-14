@@ -313,8 +313,7 @@ impl App {
                     |ui| {
                         let Some(primary) = s
                             .config
-                            .servers
-                            .iter()
+                            .visible_servers()
                             .find(|s1| Some(s1.id) == s.config.primary)
                         else {
                             muted(ui, "Выберите основной сервер в разделе «Серверы».");
@@ -658,11 +657,16 @@ fn setup_action(s: &State) -> Option<(Page, &'static str)> {
     if s.config.servers.is_empty() {
         return Some((Page::Subscriptions, "Добавить сервер"));
     }
-    let servers = &s.config.servers;
-    let primary = servers.iter().find(|v| Some(v.id) == s.config.primary);
+    let primary = s
+        .config
+        .visible_servers()
+        .find(|v| Some(v.id) == s.config.primary);
+    if s.config.visible_servers().next().is_none() {
+        return Some((Page::Settings, "Открыть настройки"));
+    }
     match s.config.mode {
         Mode::Manual if primary.is_none() => Some((Page::Servers, "Выбрать сервер")),
-        Mode::Automatic if !servers.iter().any(|v| v.auto) => {
+        Mode::Automatic if !s.config.visible_servers().any(|v| v.auto) => {
             Some((Page::Servers, "Выбрать серверы для авто"))
         }
         Mode::Backup if primary.is_none_or(|v| !v.auto) => {
@@ -789,6 +793,16 @@ fn connection_controls(
             }
             return;
         }
+        if !s.desired && s.config.visible_servers().next().is_none() {
+            muted(ui, "Все серверы скрыты фильтром LTE.");
+            if ui
+                .add_sized([ui.available_width(), 44.], action(ui, "Открыть настройки"))
+                .clicked()
+            {
+                destination = Some(Page::Settings);
+            }
+            return;
+        }
         if !s.desired {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
@@ -819,7 +833,7 @@ fn connection_controls(
             });
         }
         if s.desired {
-            if let Some(server) = s.config.servers.iter().find(|p| Some(p.id) == s.current) {
+            if let Some(server) = s.config.visible_servers().find(|p| Some(p.id) == s.current) {
                 ui.vertical_centered(|ui| {
                     ui.label(RichText::new(server.label()).strong().size(19.));
                     muted(ui, s.config.mode.label());
@@ -854,18 +868,20 @@ fn connection_controls(
             }
         } else {
             if s.config.mode == Mode::Automatic {
-                let count = s.config.servers.iter().filter(|v| v.auto).count();
+                let total = s.config.visible_servers().count();
+                let count = s.config.visible_servers().filter(|v| v.auto).count();
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!(
                         "{} {count} / {}",
                         tr(ui.ctx(), "Разрешено серверов"),
-                        s.config.servers.len()
+                        total
                     ));
-                    if count < s.config.servers.len()
-                        && ui.button(tr(ui.ctx(), "Разрешить все для авто")).clicked()
+                    if count < total && ui.button(tr(ui.ctx(), "Разрешить все для авто")).clicked()
                     {
                         for v in &mut s.config.servers {
-                            v.auto = true;
+                            if s.config.settings.shows(v) {
+                                v.auto = true;
+                            }
                         }
                         cmds.push(Command::Save);
                     }
@@ -879,11 +895,11 @@ fn connection_controls(
                 }
                 let primary = s
                     .config
-                    .servers
-                    .iter()
+                    .visible_servers()
                     .find(|v| Some(v.id) == s.config.primary);
-                let selected =
-                    primary.map_or(tr(ui.ctx(), "Выбрать сервер"), |v| v.label());
+                let selected = primary
+                    .map_or(tr(ui.ctx(), "Выбрать сервер"), |v| v.label())
+                    .to_owned();
                 let width = ui.available_width();
                 ui.scope(|ui| {
                     ui.spacing_mut().interact_size.y = 38.;
@@ -894,7 +910,12 @@ fn connection_controls(
                         .show_ui(ui, |ui| {
                             ui.set_max_width(width);
                             ui.spacing_mut().interact_size.y = 28.;
-                            for server in &s.config.servers {
+                            for server in s
+                                .config
+                                .servers
+                                .iter()
+                                .filter(|v| s.config.settings.shows(v))
+                            {
                                 if s.config.mode == Mode::Backup && !server.auto {
                                     continue;
                                 }
@@ -948,7 +969,10 @@ fn connection_details(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>)
     } else {
         s.config.primary
     });
-    let selected = s.config.servers.iter().find(|v| Some(v.id) == selected_id);
+    let selected = s
+        .config
+        .visible_servers()
+        .find(|v| Some(v.id) == selected_id);
     let subscription = selected.and_then(|server| server.source);
     if s.config.servers.is_empty() && s.proxy_ready && s.config.subscriptions.is_empty() {
         return None;
@@ -1021,7 +1045,10 @@ fn technical_details(
             }
         });
     }
-    let selected = s.config.servers.iter().find(|v| Some(v.id) == selected_id);
+    let selected = s
+        .config
+        .visible_servers()
+        .find(|v| Some(v.id) == selected_id);
     if let Some(error) = selected_id
         .and_then(|id| s.quality.get(&id))
         .and_then(|q| q.last_error.as_deref())
@@ -1191,10 +1218,21 @@ fn servers(
     comparison: &mut features::Comparison,
 ) -> bool {
     ui.set_max_width(ui.available_width().min(860.0));
-    let total = s.config.servers.len();
-    let unavailable = s.config.unavailable_profiles.len();
+    let mut ids = s
+        .config
+        .servers
+        .iter()
+        .enumerate()
+        .filter_map(|(i, server)| s.config.settings.shows(server).then_some(i))
+        .collect::<Vec<_>>();
+    let total = ids.len();
+    let unavailable = s.config.visible_unavailable().count();
     let profile_count = total + unavailable;
-    let opted_in = s.config.servers.iter().filter(|server| server.auto).count();
+    let opted_in = s
+        .config
+        .visible_servers()
+        .filter(|server| server.auto)
+        .count();
     page_title(
         ui,
         "Серверы",
@@ -1254,13 +1292,18 @@ fn servers(
             "Для обновления списка сохраните HTTPS-ссылку на подписку.",
         );
     }
+    if profile_count == 0
+        && (!s.config.servers.is_empty() || !s.config.unavailable_profiles.is_empty())
+    {
+        muted(ui, "Все серверы скрыты фильтром LTE.");
+        return open_subscriptions;
+    }
     if profile_count == 0 {
         return card(ui, SURFACE, |ui| {
             muted(ui, "Список пуст.");
             ui.add(action(ui, "Добавить сервер")).clicked()
         }) || open_subscriptions;
     }
-    let mut ids: Vec<usize> = (0..total).collect();
     ids.sort_by(|a, b| {
         let a = &s.config.servers[*a];
         let b = &s.config.servers[*b];
@@ -1504,15 +1547,15 @@ fn servers(
 }
 
 fn unavailable_profiles(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) {
-    if s.config.unavailable_profiles.is_empty() {
+    let count = s.config.visible_unavailable().count();
+    if count == 0 {
         return;
     }
-    let count = s.config.unavailable_profiles.len();
     let mut remove = None;
     egui::CollapsingHeader::new(format!("Несовместимые профили ({count})"))
         .id_salt("unavailable-profiles")
         .show(ui, |ui| {
-            for profile in &s.config.unavailable_profiles {
+            for profile in s.config.visible_unavailable() {
                 ui.push_id(profile.id, |ui| {
                     ui.collapsing(&profile.label, |ui| {
                         muted(ui, &profile.address);
@@ -1538,6 +1581,15 @@ fn settings(ui: &mut egui::Ui, c: &mut Settings, cmds: &mut Vec<Command>) {
         "Настройки",
         "Ядро, локальные порты и проверки соединения",
     );
+    card(ui, SURFACE, |ui| {
+        if ui
+            .checkbox(&mut c.hide_lte, tr(ui.ctx(), "Скрыть LTE"))
+            .changed()
+        {
+            cmds.push(Command::Save);
+        }
+        muted(ui,"Убирает LTE из списков, проверок и автовыбора. Текущее подключение через LTE прервётся.");
+    });
     macro_rules! number {
         ($ui:expr, $label:expr, $value:expr, $range:expr) => {{
             $ui.label(tr($ui.ctx(), $label));
@@ -1983,5 +2035,44 @@ mod tests {
             assert!(matches!(rx.try_recv(), Ok(Command::ConnectBrowser)));
             assert!(rx.try_recv().is_err());
         }
+    }
+
+    #[test]
+    fn hide_lte_from_settings_filters_lists_and_bulk_opt_in() {
+        let size = egui::vec2(820., 628.);
+        let ctx = egui::Context::default();
+        let (mut app, mut rx) = home_fixture(&ctx, Mode::Automatic, false);
+        app.state.lock().unwrap().config.servers[0].name = "DE #23 LTE".into();
+        app.page = Page::Settings;
+        let settings = home_frame(&mut app, &ctx, size, vec![]);
+        click(&mut app, &ctx, size, text_rect(&settings, "Скрыть LTE"));
+        assert!(matches!(rx.try_recv(), Ok(Command::Save)));
+        assert!(app.state.lock().unwrap().config.settings.hide_lte);
+        app.page = Page::Servers;
+        let list = home_frame(&mut app, &ctx, size, vec![]);
+        text_rect(&list, "NL   BRIDGE-Нидерланды");
+        assert!(!list
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("LTE"))));
+        app.page = Page::Connection;
+        let home = home_frame(&mut app, &ctx, size, vec![]);
+        text_rect(&home, "Разрешено серверов 0 / 1");
+        click(
+            &mut app,
+            &ctx,
+            size,
+            text_rect(&home, "Разрешить все для авто"),
+        );
+        let mut s = app.state.lock().unwrap();
+        assert!(!s.config.servers[0].auto && s.config.servers[1].auto);
+        s.config.mode = Mode::Manual;
+        drop(s);
+        let manual = home_frame(&mut app, &ctx, size, vec![]);
+        assert!(!manual
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("LTE"))));
+        text_rect(&manual, "Выбрать сервер");
     }
 }

@@ -10,11 +10,12 @@ pub fn choose(
     now: u64,
 ) -> Option<Uuid> {
     if c.mode == Mode::Manual {
-        return c.primary.filter(|id| c.servers.iter().any(|s| s.id == *id));
+        return c
+            .primary
+            .filter(|id| c.visible_servers().any(|s| s.id == *id));
     }
     let best = || {
-        c.servers
-            .iter()
+        c.visible_servers()
             .filter(|s| s.auto && Some(s.id) != current)
             .filter_map(|s| {
                 q.get(&s.id)
@@ -28,7 +29,7 @@ pub fn choose(
         if c.mode == Mode::Backup {
             if let Some(id) = c
                 .primary
-                .filter(|id| c.servers.iter().any(|s| s.id == *id && s.auto))
+                .filter(|id| c.visible_servers().any(|s| s.id == *id && s.auto))
             {
                 if q.get(&id).is_none_or(|v| v.eligible(now, &c.settings)) {
                     return Some(id);
@@ -37,7 +38,7 @@ pub fn choose(
         }
         return best();
     };
-    if !c.servers.iter().any(|s| s.id == id && s.auto) {
+    if !c.visible_servers().any(|s| s.id == id && s.auto) {
         return best();
     }
     let Some(v) = q.get(&id) else {

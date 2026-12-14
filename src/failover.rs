@@ -283,6 +283,7 @@ pub(crate) async fn run_with_browser(
         }
     }
     let mut providers = health::compatibility::Providers::default();
+    let mut previous_hide_lte = state.lock().unwrap().config.settings.hide_lte;
     let mut previous_probe = {
         let s = state.lock().unwrap();
         (
@@ -386,8 +387,7 @@ pub(crate) async fn run_with_browser(
                 let selected = s.current.or(s.config.primary);
                 let server = s
                     .config
-                    .servers
-                    .iter()
+                    .visible_servers()
                     .find(|v| Some(v.id) == selected)
                     .cloned();
                 if port < 1024 || ports.all().contains(&port) {
@@ -611,11 +611,23 @@ pub(crate) async fn run_with_browser(
             importer = update(&state, due);
         }
         let mut cfg = state.lock().unwrap().config.clone();
+        if previous_hide_lte != cfg.settings.hide_lte {
+            previous_hide_lte = cfg.settings.hide_lte;
+            // Drop old results and any queued probes, then rebuild the batch
+            // against the new visibility rules without touching saved opt-ins.
+            abort(&mut round);
+            epoch += 1;
+            next_check = Instant::now();
+            let mut s = state.lock().unwrap();
+            s.probing = false;
+            s.pending_checks.clear();
+            s.comparison = None;
+        }
         if let Some((id, generation, task)) = &comparison {
             let selected = state.lock().unwrap().current.or(cfg.primary);
             if Some(*id) != selected
                 || *generation != route_tx.borrow().generation
-                || !cfg.servers.iter().any(|v| v.id == *id)
+                || !cfg.visible_servers().any(|v| v.id == *id)
             {
                 task.abort();
                 comparison = None;
@@ -661,14 +673,23 @@ pub(crate) async fn run_with_browser(
             .into();
         }
         let now = model::now();
+        let hidden_primary = cfg.mode == Mode::Manual
+            && cfg.settings.hide_lte
+            && cfg
+                .servers
+                .iter()
+                .any(|v| Some(v.id) == cfg.primary && !cfg.settings.shows(v));
         let allowed = |server: &Server| {
-            cfg.servers.iter().any(|s| {
+            cfg.visible_servers().any(|s| {
                 s.id == server.id && s.same_endpoint(server) && (cfg.mode == Mode::Manual || s.auto)
             })
         };
         // An already verified manual connection remains valid if explicitly
         // enabled for automatic use. Changing mode alone must not tear it down.
-        if active.as_ref().is_some_and(|(s, _)| !allowed(s)) {
+        if active
+            .as_ref()
+            .is_some_and(|(s, _)| hidden_primary || !allowed(s))
+        {
             close_route(&route_tx);
             if let Some((_, task)) = active_probe.take() {
                 task.abort();
@@ -688,6 +709,20 @@ pub(crate) async fn run_with_browser(
             let (_, j) = switching.take().unwrap();
             j.abort();
         }
+        if hidden_primary
+            || (cfg.settings.hide_lte
+                && !cfg.servers.is_empty()
+                && cfg.visible_servers().next().is_none())
+        {
+            let mut s = state.lock().unwrap();
+            if s.desired {
+                s.desired = false;
+                open_browser = false;
+                s.last_switch = None;
+                s.status = "Отключено".into();
+                s.event("Сервер LTE скрыт. Выберите другой сервер");
+            }
+        }
         let mut available_slot = None;
         while let Ok((e, sample)) = sample_rx.try_recv() {
             let health::Sample {
@@ -703,7 +738,7 @@ pub(crate) async fn run_with_browser(
                 state.lock().unwrap().pending_checks.remove(&id);
             }
             if e == epoch
-                && cfg.servers.iter().any(|s| s.id == id)
+                && cfg.visible_servers().any(|s| s.id == id)
                 && active.as_ref().is_none_or(|(s, _)| s.id != id)
             {
                 let mut s = state.lock().unwrap();
@@ -779,10 +814,11 @@ pub(crate) async fn run_with_browser(
                         s.desired
                             && (s.config.mode != Mode::Manual
                                 || s.config.primary == Some(server.id))
-                            && s.config
-                                .servers
-                                .iter()
-                                .any(|old| old.id == server.id && old.same_endpoint(&server))
+                            && s.config.visible_servers().any(|old| {
+                                old.id == server.id
+                                    && old.same_endpoint(&server)
+                                    && (s.config.mode == Mode::Manual || old.auto)
+                            })
                     };
                     if !still_selected || !core.alive() {
                         core.stop().await;
@@ -906,7 +942,7 @@ pub(crate) async fn run_with_browser(
             let disconnected = state.lock().unwrap().current.is_none();
             if disconnected {
                 let candidate = choice
-                    .and_then(|id| cfg.servers.iter().find(|s| s.id == id))
+                    .and_then(|id| cfg.visible_servers().find(|s| s.id == id))
                     .cloned();
                 if let Some(server) = candidate {
                     let cooled = if cfg.mode == Mode::Manual {
@@ -942,14 +978,15 @@ pub(crate) async fn run_with_browser(
                     }
                 } else {
                     let mut s = state.lock().unwrap();
-                    s.status = if !cfg.servers.iter().any(|v| v.auto) && cfg.mode != Mode::Manual {
-                        "Отметьте серверы в столбце «Авто»"
-                    } else if s.probing || Instant::now() >= next_check {
-                        "Проверка доступных серверов…"
-                    } else {
-                        "Нет доступных серверов. Проверка повторится автоматически"
-                    }
-                    .into();
+                    s.status =
+                        if !cfg.visible_servers().any(|v| v.auto) && cfg.mode != Mode::Manual {
+                            "Отметьте серверы в столбце «Авто»"
+                        } else if s.probing || Instant::now() >= next_check {
+                            "Проверка доступных серверов…"
+                        } else {
+                            "Нет доступных серверов. Проверка повторится автоматически"
+                        }
+                        .into();
                 }
             }
         }
@@ -997,6 +1034,7 @@ pub(crate) async fn run_with_browser(
                 let mut s = state.lock().unwrap();
                 if s.desired
                     && s.current == Some(server.id)
+                    && s.config.settings.shows(server)
                     && (s.config.mode != Mode::Manual || s.config.primary == Some(server.id))
                     && core.alive()
                 {
@@ -1068,8 +1106,7 @@ pub(crate) async fn run_with_browser(
             && (desired || force_all)
         {
             let mut servers = cfg
-                .servers
-                .iter()
+                .visible_servers()
                 .filter(|s| {
                     force_all
                         || (cfg.mode == Mode::Manual && Some(s.id) == cfg.primary)

@@ -1136,6 +1136,7 @@ pub fn merge_import(c: &mut Config, report: ImportReport, source: Option<Uuid>) 
     }
     prune_verified(c);
     if first_import {
-        c.primary = c.servers.first().map(|s| s.id);
+        let first = c.visible_servers().next().map(|s| s.id);
+        c.primary = first;
     }
 }

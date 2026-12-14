@@ -386,3 +386,96 @@ async fn automatic_retries_browser_gateway_with_next_allowed_server() {
     worker.await.unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires scripts/e2e.py"]
+async fn hiding_lte_switches_an_active_auto_route_and_skips_it_in_check_all() {
+    use crate::model::{now, Mode};
+    let (uri, mut settings, path) = fixture();
+    settings.core = CoreChoice::Xray;
+    let mut lte = subscription::parse_link(&uri).unwrap();
+    lte.name = "DE LTE".into();
+    lte.auto = true;
+    let mut regular = subscription::parse_link(&uri.replace("fp=firefox", "fp=chrome")).unwrap();
+    regular.auto = true;
+    let first = lte.id;
+    let other = regular.id;
+    let mut state = State::new(Config {
+        mode: Mode::Automatic,
+        primary: Some(first),
+        servers: vec![lte, regular],
+        settings: settings.clone(),
+        ..Config::default()
+    });
+    for (id, ms) in [(first, 10.), (other, 100.)] {
+        state
+            .quality
+            .entry(id)
+            .or_default()
+            .record(Some(ms), now(), &settings);
+    }
+    let dir = std::env::temp_dir().join(format!("vless-{first}"));
+    std::fs::create_dir(&dir).unwrap();
+    let state = Arc::new(Mutex::new(state));
+    let (tx, rx) = mpsc::channel(8);
+    let worker = tokio::spawn(failover::run_with_browser(
+        state.clone(),
+        rx,
+        dir.clone(),
+        path,
+        |_, _, _| panic!("unexpected browser"),
+    ));
+    tx.send(Command::Connect).await.unwrap();
+    for target in [first, other] {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let ready = {
+                    let s = state.lock().unwrap();
+                    s.current == Some(target) && !s.probing
+                };
+                if ready {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        if target == first {
+            state.lock().unwrap().config.settings.hide_lte = true;
+            tx.send(Command::Save).await.unwrap();
+        }
+    }
+    let n = {
+        let mut s = state.lock().unwrap();
+        s.quality.remove(&first);
+        s.quality[&other].samples.len()
+    };
+    tx.send(Command::CheckAll).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let done = {
+                let s = state.lock().unwrap();
+                !s.probing && s.quality[&other].samples.len() > n
+            };
+            if done {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    {
+        let s = state.lock().unwrap();
+        assert_eq!(s.current, Some(other));
+        assert!(!s.quality.contains_key(&first));
+        assert!(s.config.servers[0].auto);
+        let report = crate::diagnostics::report(&s, false);
+        assert_eq!(report["profiles"].as_array().unwrap().len(), 1);
+        assert_eq!(report["auto_enabled"], 1);
+    }
+    tx.send(Command::Shutdown).await.unwrap();
+    worker.await.unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}

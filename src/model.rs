@@ -237,6 +237,7 @@ pub struct Settings {
     pub concurrency: usize,
     pub timeout_secs: u64,
     pub subscription_hours: u64,
+    pub hide_lte: bool,
     pub launch_chrome: bool,
     pub allow_chrome_tls: bool,
     pub probe_url: String,
@@ -263,6 +264,7 @@ impl Default for Settings {
             concurrency: 3,
             timeout_secs: 8,
             subscription_hours: 24,
+            hide_lte: false,
             launch_chrome: false,
             allow_chrome_tls: false,
             probe_url: crate::health::DEFAULT_PROBE.into(),
@@ -272,6 +274,23 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    // Match the subscription marker, including LTE+, #12-LTE and LTE followed
+    // by a Cyrillic label. Avoid unrelated words such as "Filter".
+    pub fn shows_name(&self, name: &str) -> bool {
+        !self.hide_lte
+            || !name
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .any(|token| token.eq_ignore_ascii_case("lte"))
+    }
+
+    pub fn shows(&self, server: &Server) -> bool {
+        self.shows_name(&server.name)
+            && server
+                .custom_name
+                .as_deref()
+                .is_none_or(|name| self.shows_name(name))
+    }
+
     pub fn normalize(&mut self) {
         self.max_ping_ms = self.max_ping_ms.clamp(50, 10000);
         self.interval_secs = self.interval_secs.clamp(5, 3600);
@@ -317,6 +336,18 @@ pub struct Config {
     pub mode: Mode,
     pub primary: Option<Uuid>,
 }
+impl Config {
+    pub fn visible_servers(&self) -> impl Iterator<Item = &Server> {
+        self.servers.iter().filter(|v| self.settings.shows(v))
+    }
+
+    pub fn visible_unavailable(&self) -> impl Iterator<Item = &UnavailableProfile> {
+        self.unavailable_profiles
+            .iter()
+            .filter(|p| self.settings.shows_name(&p.label))
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {

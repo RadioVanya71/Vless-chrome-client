@@ -42,8 +42,7 @@ impl Reply {
     fn status(state: &State) -> Self {
         let server = state
             .config
-            .servers
-            .iter()
+            .visible_servers()
             .find(|s| Some(s.id) == state.current);
         Self {
             error: None,

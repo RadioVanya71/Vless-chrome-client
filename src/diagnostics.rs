@@ -192,7 +192,7 @@ fn profile_info(server: &Server) -> Value {
 }
 
 pub(crate) fn report(s: &State, selected_only: bool) -> Value {
-    let servers = &s.config.servers;
+    let servers = s.config.visible_servers().collect::<Vec<_>>();
     let index = |id| servers.iter().position(|v| Some(v.id) == id).map(|i| i + 1);
     let selected = s.current.or(s.config.primary);
     let mut profiles = Vec::new();
@@ -222,7 +222,7 @@ pub(crate) fn report(s: &State, selected_only: bool) -> Value {
         profiles.push(row);
     }
     let mut reasons = BTreeMap::new();
-    for profile in &s.config.unavailable_profiles {
+    for profile in s.config.visible_unavailable() {
         *reasons
             .entry(unavailable(&profile.reason))
             .or_insert(0usize) += 1;
@@ -241,7 +241,7 @@ pub(crate) fn report(s: &State, selected_only: bool) -> Value {
         "sing_box_ready":s.cores[0], "xray_ready":s.cores[1],
         "ports":s.active_ports, "profiles":profiles, "comparison":comparison,
         "custom_probe":s.config.settings.probe_url.trim() != health::DEFAULT_PROBE || s.config.settings.check_page,
-        "unavailable_profiles":s.config.unavailable_profiles.len(), "unavailable_reasons":reasons,
+        "hide_lte":s.config.settings.hide_lte, "unavailable_profiles":s.config.visible_unavailable().count(), "unavailable_reasons":reasons,
     })
 }
 

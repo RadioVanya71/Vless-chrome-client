@@ -20,6 +20,12 @@ pub(super) fn english(text: &str) -> &str {
         "Сайты" => "Sites",
         "Приложения" => "Applications",
         "Настройки" => "Settings",
+        "Скрыть LTE" => "Hide LTE",
+        "Открыть настройки" => "Open settings",
+        "Сервер LTE скрыт. Выберите другой сервер" => "LTE server hidden. Choose another server",
+        "Все серверы скрыты фильтром LTE." => "All servers are hidden by the LTE filter.",
+        "Убирает LTE из списков, проверок и автовыбора. Текущее подключение через LTE прервётся." =>
+            "Exclude LTE from lists, checks and automatic selection. This will disconnect an active LTE server.",
         "Диагностика" => "Diagnostics",
         "Журнал" => "Session log",
         "События текущего сеанса" => "Events in this session",

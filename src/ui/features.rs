@@ -296,7 +296,7 @@ pub(super) fn diagnostics(ui: &mut egui::Ui, s: &State, cmds: &mut Vec<Command>,
         "Готовность ядер, локальный прокси и результаты HTTPS-проверок",
     );
     let selected = s.current.or(s.config.primary);
-    if let Some(server) = s.config.servers.iter().find(|v| Some(v.id) == selected) {
+    if let Some(server) = s.config.visible_servers().find(|v| Some(v.id) == selected) {
         card(ui, SURFACE, |ui| {
             ui.label(RichText::new(server.label()).strong().size(18.0));
             muted(ui, "Запустите тот же сервер в NekoBox. Клиент проверит HTTPS через его локальный SOCKS5 и отдельно через каждое ядро. Маршрут браузера сохранится.");
@@ -387,7 +387,7 @@ pub(super) fn diagnostics(ui: &mut egui::Ui, s: &State, cmds: &mut Vec<Command>,
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
-                    !s.probing,
+                    !s.probing && s.config.visible_servers().next().is_some(),
                     egui::Button::new(tr(ui.ctx(), "Проверить все серверы")),
                 )
                 .clicked()
@@ -401,7 +401,7 @@ pub(super) fn diagnostics(ui: &mut egui::Ui, s: &State, cmds: &mut Vec<Command>,
                 copy_report(ui, s, false);
             }
         });
-        for (i, server) in s.config.servers.iter().enumerate() {
+        for (i, server) in s.config.visible_servers().enumerate() {
             if let Some(reason) = s
                 .quality
                 .get(&server.id)

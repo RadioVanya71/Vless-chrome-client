@@ -607,3 +607,37 @@ fn legacy_verified_copy_rejoins_its_original_server_without_losing_subscription(
     assert!(c.verified.is_empty());
     assert!(c.servers.iter().any(|p| p.id == copy.id));
 }
+
+#[test]
+fn lte_filter_survives_refresh_and_restore_without_removing_auto_flags() {
+    let mut cfg = Config::default();
+    let source = Some(Uuid::new_v4());
+    let link = URI.split('#').next().unwrap();
+    let body = format!(
+        "{link}#DE%20LTE%20Test\n{}#Filter",
+        link.replace("example.com:443", "de.test:443")
+    );
+    assert!(
+        !serde_json::from_str::<Config>("{}")
+            .unwrap()
+            .settings
+            .hide_lte
+    );
+    cfg.settings.hide_lte = true;
+    merge_import(&mut cfg, parse_manual(&body).unwrap(), source);
+    assert_eq!(cfg.visible_servers().count(), 1);
+    let primary = cfg.primary.unwrap();
+    assert_eq!(cfg.visible_servers().next().unwrap().id, primary);
+    cfg.servers[0].auto = true;
+    let updated = format!(
+        "{body}\n{}#%2324-lte4",
+        link.replace("example.com:443", "other.test:443")
+    );
+    merge_import(&mut cfg, parse_manual(&updated).unwrap(), source);
+    let mut restored: Config = serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+    assert_eq!(restored.visible_servers().count(), 1);
+    assert_eq!(restored.visible_servers().next().unwrap().label(), "Filter");
+    restored.settings.hide_lte = false;
+    assert_eq!(restored.visible_servers().count(), 3);
+    assert!(restored.servers[0].auto);
+}

@@ -182,3 +182,30 @@ fn every_opt_in_subset_is_enforced() {
         }
     }
 }
+
+#[test]
+fn hidden_lte_is_never_chosen_even_as_an_active_or_backup_primary() {
+    let (mut cfg, quality) = fixture();
+    let fast = cfg.servers[1].id;
+    let other = cfg.servers[0].id;
+    cfg.primary = Some(fast);
+    cfg.servers[1].name = "#23 LTE Универсальный".into();
+    cfg.servers[1].custom_name = Some("Germany".into());
+    assert_eq!(choose(&cfg, &quality, None, None, 100), Some(fast));
+    cfg.settings.hide_lte = true;
+    for mode in [Mode::Automatic, Mode::Backup] {
+        cfg.mode = mode;
+        assert_eq!(choose(&cfg, &quality, None, None, 100), Some(other));
+        assert_eq!(
+            choose(&cfg, &quality, Some(fast), Some(99), 100),
+            Some(other)
+        );
+    }
+    cfg.mode = Mode::Manual;
+    assert_eq!(choose(&cfg, &quality, None, None, 100), None);
+    cfg.servers[0].custom_name = Some("test-lTe+".into());
+    cfg.mode = Mode::Automatic;
+    assert_eq!(choose(&cfg, &quality, None, None, 100), None);
+    cfg.settings.hide_lte = false;
+    assert_eq!(choose(&cfg, &quality, None, None, 100), Some(fast));
+}
