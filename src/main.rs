@@ -33,6 +33,10 @@ fn start() -> anyhow::Result<()> {
             }
         })
     };
+    let updater = rt.spawn(vless_chrome_client::updates::run(
+        state.clone(),
+        dir.clone(),
+    ));
     let worker = rt.spawn(failover::run(
         state.clone(),
         rx,
@@ -51,6 +55,7 @@ fn start() -> anyhow::Result<()> {
         Box::new(move |cc| Ok(Box::new(ui::App::new(cc, state, app_tx)))),
     );
     rt.block_on(async {
+        updater.abort();
         let _ = tx.send(failover::Command::Shutdown).await;
         let _ = tokio::time::timeout(std::time::Duration::from_secs(10), worker).await;
         #[cfg(windows)]

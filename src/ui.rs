@@ -112,6 +112,7 @@ pub struct App {
     details: Option<uuid::Uuid>,
     notice: Option<&'static str>,
     rules: features::Rules,
+    update_token: zeroize::Zeroizing<String>,
     chrome_setup: Option<anyhow::Result<std::path::PathBuf>>,
 }
 
@@ -172,6 +173,7 @@ impl App {
             details: None,
             notice: None,
             rules: features::Rules::default(),
+            update_token: Default::default(),
             chrome_setup: None,
         }
     }
@@ -424,6 +426,14 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(24, 20)),
             )
             .show(ctx, |ui| {
+                if s.updates.ready.is_some()
+                    && self.page != Page::Settings
+                    && ui
+                        .link(tr(ui.ctx(), "Обновление скачано · открыть настройки"))
+                        .clicked()
+                {
+                    self.page = Page::Settings;
+                }
                 if let Some(notice) = self.notice {
                     ui.colored_label(tone(ui.ctx(), WARN), notice);
                 }
@@ -446,9 +456,10 @@ impl App {
                         Page::Subscriptions => self.subscriptions(ui, &mut s, &mut cmds),
                         Page::Settings => settings(
                             ui,
-                            &mut s.config.settings,
+                            &mut s,
                             &mut cmds,
                             &mut self.chrome_setup,
+                            &mut self.update_token,
                         ),
                         Page::Journal => {
                             features::diagnostics(ui, &s, &mut cmds);
@@ -1543,12 +1554,103 @@ fn unavailable_profiles(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command
     }
 }
 
-fn settings(
+fn update_controls(
     ui: &mut egui::Ui,
     c: &mut Settings,
+    status: &mut crate::updates::Status,
+    token: &mut String,
+    cmds: &mut Vec<Command>,
+) {
+    card(ui, SURFACE, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(tr(ui.ctx(), "Обновления клиента"))
+                    .size(18.)
+                    .strong(),
+            );
+            muted(ui, env!("CARGO_PKG_VERSION"));
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .checkbox(
+                    &mut c.auto_updates,
+                    tr(ui.ctx(), "Скачивать новые релизы с GitHub"),
+                )
+                .changed()
+            {
+                if c.auto_updates && !status.busy {
+                    status.request = true;
+                }
+                cmds.push(Command::Save);
+            }
+            if ui
+                .add_enabled(
+                    !status.busy && !status.request,
+                    egui::Button::new(tr(ui.ctx(), "Проверить сейчас")),
+                )
+                .clicked()
+            {
+                status.request = true;
+            }
+            if status.busy {
+                ui.spinner();
+            }
+        });
+        if !status.message.is_empty() {
+            muted(ui, status.message);
+        }
+        if let Some(path) = &status.ready {
+            if let Some(folder) = path.parent() {
+                ui.label(path.display().to_string());
+                if ui
+                    .button(tr(ui.ctx(), "Открыть папку обновлений"))
+                    .clicked()
+                {
+                    let root = std::env::var_os("SystemRoot").map(std::path::PathBuf::from);
+                    if !root.is_some_and(|r| {
+                        std::process::Command::new(r.join("explorer.exe"))
+                            .arg(folder)
+                            .spawn()
+                            .is_ok()
+                    }) {
+                        status.message = "Не удалось открыть папку. Скопируйте путь к архиву.";
+                    }
+                }
+            }
+        }
+        ui.collapsing(tr(ui.ctx(),"Доступ к закрытому репозиторию"),|ui| {
+            muted(ui,"Создайте токен только для RadioVanya71/Vless-chrome-client с правом Contents → Read-only. Windows зашифрует его для текущего пользователя.");
+            ui.hyperlink_to(tr(ui.ctx(),"Создать токен на GitHub"), "https://github.com/settings/personal-access-tokens/new");
+            let field=ui.add(egui::TextEdit::singleline(token).password(true).hint_text(tr(ui.ctx(),"Токен GitHub")).desired_width(f32::INFINITY));
+            ui.horizontal_wrapped(|ui| {
+                let can_edit=!status.busy && !status.request;
+                let save=ui.add_enabled(can_edit && !token.trim().is_empty(),egui::Button::new(tr(ui.ctx(),"Сохранить и проверить"))).clicked();
+                let remove=status.saved_token && ui.add_enabled(can_edit,egui::Button::new(tr(ui.ctx(),"Удалить токен"))).clicked();
+                if save || remove {
+                    if crate::updates::set_token(save.then_some(token.as_str())).is_ok() {
+                        status.saved_token=save;
+                        status.request=save;
+                        status.message=if save {"Токен сохранён."} else {"Токен удалён."};
+                    }else{status.message="Проверьте токен и доступ к папке настроек.";}
+                    token.zeroize();
+                    if let Some(mut history)=egui::TextEdit::load_state(ui.ctx(),field.id){
+                        history.clear_undoer();
+                        history.store(ui.ctx(),field.id);
+                    }
+                }
+            });
+        });
+    });
+}
+
+fn settings(
+    ui: &mut egui::Ui,
+    state: &mut State,
     cmds: &mut Vec<Command>,
     setup: &mut Option<anyhow::Result<std::path::PathBuf>>,
+    token: &mut String,
 ) {
+    let c = &mut state.config.settings;
     page_title(
         ui,
         "Настройки",
@@ -1606,6 +1708,7 @@ fn settings(
             );
         }
     });
+    update_controls(ui, c, &mut state.updates, token, cmds);
     macro_rules! number {
         ($ui:expr, $label:expr, $value:expr, $range:expr) => {{
             $ui.label(tr($ui.ctx(), $label));
@@ -1973,6 +2076,30 @@ mod tests {
             );
         }
         home_frame(app, ctx, size, vec![])
+    }
+
+    #[test]
+    fn updates_can_be_disabled_and_requested_manually() {
+        let size = egui::vec2(820., 840.);
+        let ctx = egui::Context::default();
+        let (mut app, mut rx) = home_fixture(&ctx, Mode::Manual, false);
+        app.page = Page::Settings;
+        let settings = home_frame(&mut app, &ctx, size, vec![]);
+        let settings = click(
+            &mut app,
+            &ctx,
+            size,
+            text_rect(&settings, "Скачивать новые релизы с GitHub"),
+        );
+        assert!(matches!(rx.try_recv(), Ok(Command::Save)));
+        assert!(!app.state.lock().unwrap().config.settings.auto_updates);
+        click(
+            &mut app,
+            &ctx,
+            size,
+            text_rect(&settings, "Проверить сейчас"),
+        );
+        assert!(app.state.lock().unwrap().updates.request);
     }
 
     #[test]

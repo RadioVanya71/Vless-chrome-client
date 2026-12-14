@@ -239,6 +239,7 @@ pub struct Settings {
     pub subscription_hours: u64,
     pub hide_lte: bool,
     pub main_chrome: bool,
+    pub auto_updates: bool,
     pub launch_chrome: bool,
     pub allow_chrome_tls: bool,
     pub probe_url: String,
@@ -267,6 +268,7 @@ impl Default for Settings {
             subscription_hours: 24,
             hide_lte: false,
             main_chrome: false,
+            auto_updates: true,
             launch_chrome: false,
             allow_chrome_tls: false,
             probe_url: crate::health::DEFAULT_PROBE.into(),
@@ -473,6 +475,7 @@ pub struct RefreshFeedback {
 }
 
 pub struct State {
+    pub(crate) updates: crate::updates::Status,
     pub config: Config,
     pub quality: HashMap<Uuid, Quality>,
     pub current: Option<Uuid>,
@@ -497,6 +500,7 @@ impl State {
     pub fn new(config: Config) -> Self {
         Self {
             config,
+            updates: Default::default(),
             quality: HashMap::new(),
             current: None,
             desired: false,

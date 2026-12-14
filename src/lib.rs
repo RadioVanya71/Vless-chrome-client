@@ -17,3 +17,4 @@ pub mod selection;
 pub mod subscription;
 pub mod traffic;
 pub mod ui;
+pub mod updates;

@@ -82,7 +82,7 @@ fn atomic_replace(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 #[cfg(not(windows))]
-fn protect(_bytes: &[u8], _encrypt: bool) -> Result<Vec<u8>> {
+pub(crate) fn protect(_bytes: &[u8], _encrypt: bool) -> Result<Vec<u8>> {
     anyhow::bail!("DPAPI доступен только в Windows; plaintext fallback запрещён")
 }
 #[cfg(windows)]
