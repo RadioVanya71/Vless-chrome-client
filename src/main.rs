@@ -44,7 +44,7 @@ fn start() -> anyhow::Result<()> {
         concat!("VLESS Chrome Client ", env!("CARGO_PKG_VERSION")),
         eframe::NativeOptions {
             viewport: eframe::egui::ViewportBuilder::default()
-                .with_inner_size([1020.0, 760.0])
+                .with_inner_size([820.0, 628.0])
                 .with_min_inner_size([480.0, 440.0]),
             ..Default::default()
         },
