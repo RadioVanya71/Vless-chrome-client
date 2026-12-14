@@ -3,7 +3,6 @@ use crate::{
     applications::{Application, Method, Scope},
     routing::{self, Action, Match, Rule},
 };
-use uuid::Uuid;
 
 #[derive(Default)]
 pub(super) struct Rules {
@@ -244,44 +243,6 @@ pub(super) fn applications(ui: &mut egui::Ui, state: &mut State, commands: &mut 
     }
 }
 
-#[derive(Default)]
-pub(super) struct Comparison {
-    reference: String,
-    result: Option<String>,
-    server: Option<Uuid>,
-}
-
-impl Comparison {
-    pub(super) fn select(&mut self, choice: Option<Uuid>) {
-        if self.server != choice {
-            self.reference.zeroize();
-            self.result = None;
-            self.server = choice;
-        }
-    }
-
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, server: &model::Server) {
-        self.select(Some(server.id));
-        ui.collapsing(tr(ui.ctx(), "Сравнить с рабочим профилем NekoBox"), |ui| {
-            muted(ui, "Вставьте VLESS-ссылку или JSON с одним исходящим профилем sing-box. Результат покажет имена полей с различиями.");
-            let edit = ui.add(egui::TextEdit::multiline(&mut self.reference).password(true).desired_width(f32::INFINITY).desired_rows(2));
-            if ui.button(tr(ui.ctx(), "Сравнить и очистить ввод")).clicked() {
-                self.result = Some(match crate::subscription::compare(server, &self.reference) {
-                    Ok(fields) if fields.is_empty() => "Параметры профиля совпадают".into(),
-                    Ok(fields) => fields.join(" · "),
-                    Err(error) => error.to_string(),
-                });
-                self.reference.zeroize();
-                if let Some(mut history) = egui::TextEdit::load_state(ui.ctx(), edit.id) {
-                    history.clear_undoer();
-                    history.store(ui.ctx(), edit.id);
-                }
-            }
-            if let Some(result) = &self.result { ui.label(result); }
-        });
-    }
-}
-
 fn copy_report(ui: &mut egui::Ui, s: &State, selected_only: bool) {
     let report = crate::diagnostics::report(s, selected_only);
     if let Ok(text) = serde_json::to_string_pretty(&report) {
@@ -289,7 +250,7 @@ fn copy_report(ui: &mut egui::Ui, s: &State, selected_only: bool) {
     }
 }
 
-pub(super) fn diagnostics(ui: &mut egui::Ui, s: &State, cmds: &mut Vec<Command>, port: &mut u16) {
+pub(super) fn diagnostics(ui: &mut egui::Ui, s: &State, cmds: &mut Vec<Command>) {
     page_title(
         ui,
         "Диагностика",
@@ -299,59 +260,8 @@ pub(super) fn diagnostics(ui: &mut egui::Ui, s: &State, cmds: &mut Vec<Command>,
     if let Some(server) = s.config.visible_servers().find(|v| Some(v.id) == selected) {
         card(ui, SURFACE, |ui| {
             ui.label(RichText::new(server.label()).strong().size(18.0));
-            muted(ui, "Запустите тот же сервер в NekoBox. Клиент проверит HTTPS через его локальный SOCKS5 и отдельно через каждое ядро. Маршрут браузера сохранится.");
-            let ports = s.active_ports.unwrap_or(s.config.settings.ports);
-            ui.horizontal_wrapped(|ui| {
-                ui.label("NekoBox  127.0.0.1");
-                ui.add_enabled(!s.comparing, egui::DragValue::new(port).range(1024..=65535));
-                let conflict = ports.all().contains(port);
-                if ui
-                    .add_enabled(
-                        !s.comparing
-                            && !conflict
-                            && !s.probing
-                            && (!s.desired || s.current.is_some()),
-                        egui::Button::new(tr(ui.ctx(), "Сравнить с NekoBox")),
-                    )
-                    .clicked()
-                {
-                    cmds.push(Command::CompareLocal(*port));
-                }
-                if conflict {
-                    muted(ui, "Укажите другой локальный порт NekoBox");
-                }
-                if s.comparing {
-                    ui.spinner();
-                    muted(ui, "Сравниваем маршруты…");
-                }
-            });
-            if let Some(comparison) = s
-                .comparison
-                .as_ref()
-                .filter(|v| Some(v.profile) == selected)
-            {
-                egui::Grid::new("route_comparison")
-                    .num_columns(2)
-                    .show(ui, |ui| {
-                        for check in &comparison.checks {
-                            ui.label(tr(ui.ctx(), check.route));
-                            if let Some(ms) = check.https_ms {
-                                ui.colored_label(
-                                    tone(ui.ctx(), GOOD),
-                                    format!("HTTPS OK · {ms} ms"),
-                                );
-                            } else {
-                                ui.colored_label(tone(ui.ctx(), WARN), tr(ui.ctx(), check.result));
-                            }
-                            ui.end_row();
-                        }
-                    });
-            }
             if ui
-                .add_enabled(
-                    !s.comparing,
-                    egui::Button::new(tr(ui.ctx(), "Скопировать отчёт по этому серверу")),
-                )
+                .button(tr(ui.ctx(), "Скопировать отчёт по этому серверу"))
                 .clicked()
             {
                 copy_report(ui, s, true);

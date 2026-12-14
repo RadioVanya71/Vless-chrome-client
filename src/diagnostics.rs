@@ -1,101 +1,11 @@
-//! An explicit comparison never publishes a route, edits profiles or changes
-//! failover history. Export only known categories, never process output or URLs.
+//! Export only known categories, never process output or URLs.
 use crate::{
     health,
-    model::{Server, Settings, State},
-    protocol::{CoreChoice, CorePaths, SIGNS},
-    proxy::Endpoint,
+    model::{Server, State},
+    protocol::SIGNS,
 };
-use serde::Serialize;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, sync::Arc};
-use tokio::sync::Semaphore;
-use uuid::Uuid;
-
-#[derive(Serialize)]
-pub(crate) struct Check {
-    pub route: &'static str,
-    pub https_ms: Option<u64>,
-    pub result: &'static str,
-}
-
-impl Check {
-    fn new(route: &'static str, result: anyhow::Result<f64>) -> Self {
-        match result {
-            Ok(ms) => Self {
-                route,
-                https_ms: Some(ms.round() as u64),
-                result: "HTTPS OK",
-            },
-            Err(e) => Self {
-                route,
-                https_ms: None,
-                result: detail(&e.to_string()),
-            },
-        }
-    }
-}
-
-pub(crate) struct Comparison {
-    pub profile: Uuid,
-    pub checks: Vec<Check>,
-}
-
-async fn via_port(port: u16, settings: &Settings) -> anyhow::Result<f64> {
-    let ep = Endpoint {
-        port,
-        username: String::new(),
-        password: String::new(),
-    };
-    health::probe(&ep, settings).await
-}
-
-pub(crate) async fn compare(
-    paths: CorePaths,
-    server: Server,
-    settings: Settings,
-    limiter: Arc<Semaphore>,
-    neko_port: u16,
-    gateway: Option<u16>,
-) -> Comparison {
-    // Use the exact same HTTPS targets, trust store, validation and timeout.
-    // Avoid competing with the active profile and spawning extra cores in parallel.
-    let mut checks = Vec::new();
-    for (name, port) in [("NekoBox", Some(neko_port)), ("SOCKS5 клиента", gateway)] {
-        if let Some(port) = port {
-            let _permit = limiter.acquire().await.ok();
-            checks.push(Check::new(name, via_port(port, &settings).await));
-        }
-    }
-    let candidates: &[(&str, CoreChoice)] = if settings.core.uses_doh(&server) {
-        &[("sing-box · doh.pub", CoreChoice::SingBoxDoh)]
-    } else {
-        &[
-            ("sing-box", CoreChoice::SingBox),
-            ("Xray", CoreChoice::Xray),
-        ]
-    };
-    for &(name, choice) in candidates {
-        let _permit = limiter.acquire().await.ok();
-        let options = Settings {
-            core: choice,
-            ..settings.clone()
-        };
-        let result = match health::start_probed(&paths, &server, &options, false).await {
-            Ok((mut core, result)) => {
-                core.stop().await;
-                Ok(result)
-            }
-            Err(e) => Err(e),
-        };
-        checks.push(Check::new(name, result));
-    }
-    Comparison {
-        profile: server.id,
-        checks,
-    }
-}
-
+use std::collections::BTreeMap;
 fn detail(error: &str) -> &'static str {
     if let Some(label) = SIGNS
         .iter()
@@ -227,11 +137,6 @@ pub(crate) fn report(s: &State, selected_only: bool) -> Value {
             .entry(unavailable(&profile.reason))
             .or_insert(0usize) += 1;
     }
-    let comparison = s
-        .comparison
-        .as_ref()
-        .filter(|v| Some(v.profile) == selected)
-        .map(|v| &v.checks);
     json!({
         "version":env!("CARGO_PKG_VERSION"), "platform":std::env::consts::OS,
         "core":s.core.map(|c| c.label()), "core_choice":s.config.settings.core,
@@ -239,7 +144,7 @@ pub(crate) fn report(s: &State, selected_only: bool) -> Value {
         "connection_requested":s.desired, "mode":s.config.mode,
         "auto_enabled":servers.iter().filter(|v| v.auto).count(),
         "sing_box_ready":s.cores[0], "xray_ready":s.cores[1],
-        "ports":s.active_ports, "profiles":profiles, "comparison":comparison,
+        "ports":s.active_ports, "profiles":profiles,
         "custom_probe":s.config.settings.probe_url.trim() != health::DEFAULT_PROBE || s.config.settings.check_page,
         "hide_lte":s.config.settings.hide_lte, "unavailable_profiles":s.config.visible_unavailable().count(), "unavailable_reasons":reasons,
     })

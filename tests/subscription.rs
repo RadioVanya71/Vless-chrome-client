@@ -45,19 +45,10 @@ fn direct() {
     assert_eq!(s.sni, "example.com");
 }
 #[test]
-fn import_neko_and_connect_separately_from_the_subscription() {
-    use base64::engine::general_purpose::URL_SAFE;
+fn local_profile_is_independent_from_the_subscription() {
     use vless_chrome_client::subscription::{one_profile, select_local_profile};
-    let profile = serde_json::json!({
-        "_v":0, "name":"Ready", "addr":"example.com", "port":443,
-        "pass":"00000000-0000-0000-0000-000000000002","flow":"xtls-rprx-vision",
-        "stream":{"net":"tcp","sec":"tls","utls":"firefox","sni":"front.example",
-        "insecure":false,"pbk":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-        "sid":"ab12","mux_s":0,"ed_len":0}
-    });
-    let link =
-        |p: &serde_json::Value| format!("nekoray://vless#{}", URL_SAFE.encode(p.to_string()));
-    let server = one_profile(&link(&profile)).unwrap();
+    let profile = "vless://00000000-0000-0000-0000-000000000002@example.com:443?security=reality&sni=front.example&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=ab12&fp=firefox&flow=xtls-rprx-vision#Ready";
+    let server = one_profile(profile).unwrap();
     assert_eq!(server.security, "reality");
     assert_eq!(server.sni, "front.example");
     assert_eq!(server.short_id, "ab12");
@@ -68,7 +59,7 @@ fn import_neko_and_connect_separately_from_the_subscription() {
     merge(&mut c, parse(URI).unwrap(), source);
     select_local_profile(&mut c, server);
     let selected = c.primary;
-    select_local_profile(&mut c, one_profile(&link(&profile)).unwrap());
+    select_local_profile(&mut c, one_profile(profile).unwrap());
     merge(&mut c, parse(URI).unwrap(), source);
     assert_eq!(c.primary, selected);
     assert_eq!(c.servers.len(), 2);
@@ -76,23 +67,9 @@ fn import_neko_and_connect_separately_from_the_subscription() {
         .servers
         .iter()
         .any(|s| Some(s.id) == selected && s.source.is_none() && !s.auto));
-    for (field, val) in [
-        ("insecure", serde_json::json!(true)),
-        ("mux_s", serde_json::json!(1)),
-    ] {
-        let mut bad = profile.clone();
-        bad["stream"][field] = val;
-        assert!(one_profile(&link(&bad)).is_err());
-    }
-    let mut bad = profile.clone();
-    bad["c_out"] = "unsafe".into();
-    let report = parse_manual(&link(&bad)).unwrap();
-    assert!(report.servers.is_empty());
-    assert_eq!(report.unavailable[0].label, "Профиль 1");
-    assert!(report.unavailable[0].address.is_empty());
 }
 #[test]
-fn omitted_fp_uses_neko_defaults_only_for_sing_box() {
+fn omitted_fp_uses_defaults_only_for_sing_box() {
     use vless_chrome_client::protocol::sing_box_configuration;
     let ep = Endpoint {
         port: 11000,
@@ -140,11 +117,8 @@ fn refresh_migrates_inferred_chrome_without_reusing_old_probe_results() {
 }
 
 #[test]
-fn nekoray_export_accepts_only_supported_peer_dns_preferences() {
-    use vless_chrome_client::{
-        protocol::{sing_box_configuration, CoreKind},
-        subscription::compare,
-    };
+fn sing_box_export_accepts_only_supported_peer_dns_preferences() {
+    use vless_chrome_client::protocol::{sing_box_configuration, CoreKind};
     let mut config = serde_json::json!({"outbounds":[
         {"type":"vless","tag":"proxy","server":"example.com","server_port":443,
          "uuid":"00000000-0000-0000-0000-000000000001","flow":"","domain_strategy":"","packet_encoding":"",
@@ -153,7 +127,9 @@ fn nekoray_export_accepts_only_supported_peer_dns_preferences() {
         "dns":{"servers":[{"address":"https://untrusted.invalid/dns"}]}
     });
     let tls = parse_link(URI).unwrap();
-    assert!(compare(&tls, &config.to_string()).unwrap().is_empty());
+    assert!(tls
+        .connection_differences(&parse(&config.to_string()).unwrap()[0])
+        .is_empty());
     config["outbounds"][0]["domain_strategy"] = "ipv4_only".into();
     let server = parse(&config.to_string()).unwrap().remove(0);
     let ep = Endpoint {
@@ -168,8 +144,8 @@ fn nekoray_export_accepts_only_supported_peer_dns_preferences() {
     );
     assert!(CoreKind::Xray.supports(&server).is_err());
     assert!(!generated.to_string().contains("untrusted"));
-    assert!(compare(&tls, &config.to_string())
-        .unwrap()
+    assert!(tls
+        .connection_differences(&server)
         .contains(&"выбор IP сервера"));
     let round_trip = parse(&generated.to_string()).unwrap().remove(0);
     assert_eq!(round_trip.domain_strategy, "ipv4_only");
@@ -443,7 +419,7 @@ fn tls_with_reality_key_is_never_run_as_plain_tls() {
 }
 
 #[test]
-fn import_and_compare_neko_json_without_executing_its_routes() {
+fn import_sing_box_json_without_executing_its_routes() {
     let profile = serde_json::json!({
         "route": {"final": "outside"},
         "outbounds": [
@@ -466,7 +442,7 @@ fn import_and_compare_neko_json_without_executing_its_routes() {
     assert_eq!(parsed.packet_encoding.as_deref(), Some("xudp"));
     assert_eq!(parsed.early_data, 2048);
     assert_eq!(parsed.transport_path(), "/ws?tenant=example");
-    let differences = vless_chrome_client::subscription::compare(&server, &profile).unwrap();
+    let differences = server.connection_differences(parsed);
     assert!(differences.contains(&"packet encoding"));
     assert!(differences.contains(&"транспорт"));
     assert!(differences.contains(&"ALPN"));

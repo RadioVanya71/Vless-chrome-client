@@ -112,8 +112,6 @@ pub struct App {
     details: Option<uuid::Uuid>,
     notice: Option<&'static str>,
     rules: features::Rules,
-    comparison: features::Comparison,
-    neko_port: u16,
 }
 
 impl App {
@@ -173,8 +171,6 @@ impl App {
             details: None,
             notice: None,
             rules: features::Rules::default(),
-            comparison: features::Comparison::default(),
-            neko_port: 2080,
         }
     }
 
@@ -304,44 +300,6 @@ impl App {
                     muted(ui, "Загрузка и проверка…");
                 }
             });
-            let input = self.input.trim();
-            if (input.starts_with("vless://") || input.starts_with("nekoray://"))
-                && input.lines().count() == 1
-            {
-                ui.collapsing(
-                    "Сравнить с основным сервером",
-                    |ui| {
-                        let Some(primary) = s
-                            .config
-                            .visible_servers()
-                            .find(|s1| Some(s1.id) == s.config.primary)
-                        else {
-                            muted(ui, "Выберите основной сервер в разделе «Серверы».");
-                            return;
-                        };
-                        ui.label(format!("Основной: {}", primary.label()));
-                        match crate::subscription::parse_link(input) {
-                            Ok(other) => {
-                                let fields = primary.connection_differences(&other);
-                                if fields.is_empty() {
-                                    ui.colored_label(
-                                        tone(ui.ctx(), GOOD),
-                                        "Параметры подключения совпадают",
-                                    );
-                                } else {
-                                    ui.colored_label(
-                                        WARN,
-                                        format!("Отличаются: {}", fields.join(", ")),
-                                    );
-                                }
-                            }
-                            Err(err) => {
-                                ui.colored_label(tone(ui.ctx(), WARN), err.to_string());
-                            }
-                        }
-                    },
-                );
-            }
             match &s.import_feedback {
                 Some(ImportFeedback::Success { count, unavailable }) => {
                     let total = count + unavailable;
@@ -421,7 +379,7 @@ impl App {
     fn render(&mut self, ctx: &egui::Context) {
         let shared = self.state.clone();
         let mut s = shared.lock().unwrap();
-        let repaint = if s.desired || s.importing || s.probing || s.comparing {
+        let repaint = if s.desired || s.importing || s.probing {
             300
         } else {
             1000
@@ -477,24 +435,16 @@ impl App {
                             }
                         }
                         Page::Servers => {
-                            if servers(
-                                ui,
-                                &mut s,
-                                &mut cmds,
-                                &mut self.sort,
-                                &mut self.details,
-                                &mut self.comparison,
-                            ) {
+                            if servers(ui, &mut s, &mut cmds, &mut self.sort, &mut self.details) {
                                 self.page = Page::Subscriptions;
                             }
-                            self.comparison.select(self.details);
                         }
                         Page::Applications => features::applications(ui, &mut s, &mut cmds),
                         Page::Sites => self.rules.show(ui, &mut s, &mut cmds),
                         Page::Subscriptions => self.subscriptions(ui, &mut s, &mut cmds),
                         Page::Settings => settings(ui, &mut s.config.settings, &mut cmds),
                         Page::Journal => {
-                            features::diagnostics(ui, &s, &mut cmds, &mut self.neko_port);
+                            features::diagnostics(ui, &s, &mut cmds);
                             journal(ui, &s);
                         }
                     });
@@ -1215,7 +1165,6 @@ fn servers(
     cmds: &mut Vec<Command>,
     sort: &mut Sort,
     details: &mut Option<uuid::Uuid>,
-    comparison: &mut features::Comparison,
 ) -> bool {
     ui.set_max_width(ui.available_width().min(860.0));
     let mut ids = s
@@ -1470,7 +1419,6 @@ fn servers(
                             );
                         }
                     }
-                    comparison.show(ui, server);
                     for kind in [
                         crate::protocol::CoreKind::SingBox,
                         crate::protocol::CoreKind::Xray,
@@ -1617,7 +1565,7 @@ fn settings(ui: &mut egui::Ui, c: &mut Settings, cmds: &mut Vec<Command>) {
                 }
             });
         if c.core == CoreChoice::SingBoxDoh {
-            muted(ui, "Как в NekoRay 4, sing-box отправляет имена VPN-серверов в doh.pub по HTTPS. Для этих серверов Xray отключён, включая сравнение.");
+            muted(ui, "sing-box отправляет имена VPN-серверов в doh.pub по HTTPS. Для этих серверов Xray отключён.");
         }
         egui::Grid::new("ports").num_columns(2).show(ui, |ui| {
             number!(ui, "SOCKS5 · весь трафик", &mut c.ports.socks, 1024..=65535);
@@ -1842,14 +1790,7 @@ mod tests {
         let _ = ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.vertical(|ui| {
-                    servers(
-                        ui,
-                        &mut state,
-                        &mut Vec::new(),
-                        &mut sort,
-                        &mut details,
-                        &mut features::Comparison::default(),
-                    );
+                    servers(ui, &mut state, &mut Vec::new(), &mut sort, &mut details);
                     height = ui.min_size().y;
                 });
             });

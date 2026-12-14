@@ -282,7 +282,7 @@ fn proxy_client(
 ) -> Result<reqwest::Client> {
     let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{}", ep.port))
         .map_err(|_| anyhow::anyhow!("Не удалось настроить локальный SOCKS5"))?;
-    // The browser gateway and a user-selected NekoBox listener have no
+    // The local browser gateway has no
     // credentials. Private core endpoints always require their random pair.
     let proxy = if ep.username.is_empty() && ep.password.is_empty() {
         proxy
@@ -584,7 +584,6 @@ mod tests {
     #[ignore = "requires scripts/e2e.py"]
     async fn production_probe_through_private_socks() {
         use crate::{
-            diagnostics,
             proxy::{self, Route},
             traffic::Traffic,
         };
@@ -652,25 +651,26 @@ mod tests {
                     sing.is_some(),
                     paths.available(crate::protocol::CoreKind::SingBox)
                 );
-                // Stand in for a second local SOCKS5 listener with the same gateway.
                 // The normal client must reject the untrusted target on every route.
-                let comparison = diagnostics::compare(
-                    paths,
-                    server.clone(),
-                    settings.clone(),
-                    Arc::new(Semaphore::new(1)),
-                    port,
-                    Some(port),
-                )
-                .await;
-                assert_eq!(comparison.checks.len(), 4);
-                for check in comparison.checks {
-                    if check.route == "sing-box" && sing.is_none() {
-                        assert_eq!(check.result, "Нужна версия");
+                assert!(probe(&public, &settings).await.is_err());
+                for core in [
+                    crate::protocol::CoreChoice::SingBox,
+                    crate::protocol::CoreChoice::Xray,
+                ] {
+                    if sing.is_none() && core == crate::protocol::CoreChoice::SingBox {
                         continue;
                     }
-                    assert_eq!(check.result, "TLS сайта", "{}", check.route);
-                    assert!(check.https_ms.is_none());
+                    let strict = Settings {
+                        core,
+                        ..settings.clone()
+                    };
+                    let Err(error) = start_probed(&paths, &server, &strict, false).await else {
+                        panic!("untrusted site accepted")
+                    };
+                    assert!(
+                        error.to_string().contains("сертификат HTTPS-сайта"),
+                        "{error}"
+                    );
                 }
                 stop.send(true).unwrap();
                 gateway.await.unwrap().unwrap();

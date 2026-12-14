@@ -123,7 +123,7 @@ impl CoreKind {
             Self::Xray => {
                 ensure!(
                     s.domain_strategy.is_empty() || s.host.parse::<std::net::IpAddr>().is_ok(),
-                    "Выбор IP сервера из профиля NekoBox требует sing-box"
+                    "Выбор IP сервера из профиля требует sing-box"
                 );
                 ensure!(
                     !matches!(s.transport.as_str(), "http" | "quic"),

@@ -28,7 +28,6 @@ pub enum Command {
     ConnectBrowser,
     Disconnect,
     CheckAll,
-    CompareLocal(u16),
     CheckIp,
     Import(String),
     UpdateSubscriptions(Option<Uuid>),
@@ -298,7 +297,6 @@ pub(crate) async fn run_with_browser(
     let mut manual_import = false;
     let mut active_probe: Option<(Uuid, JoinHandle<health::Measurement>)> = None;
     let mut ip_probe = None;
-    let mut comparison: Option<(Uuid, u64, JoinHandle<crate::diagnostics::Comparison>)> = None;
     let mut ip_generation = 0;
     let mut manual_retry = None;
     let mut next_check = Instant::now();
@@ -344,10 +342,6 @@ pub(crate) async fn run_with_browser(
             }
             Some(Command::Disconnect) => {
                 providers = Default::default();
-                if let Some((_, _, task)) = comparison.take() {
-                    task.abort();
-                    state.lock().unwrap().comparing = false;
-                }
                 open_browser = false;
                 force_all = false;
                 close_route(&route_tx);
@@ -382,32 +376,6 @@ pub(crate) async fn run_with_browser(
                     event(&state, "Для проверки нужно доступное ядро");
                 }
             }
-            Some(Command::CompareLocal(port)) if comparison.is_none() => {
-                let mut s = state.lock().unwrap();
-                let selected = s.current.or(s.config.primary);
-                let server = s
-                    .config
-                    .visible_servers()
-                    .find(|v| Some(v.id) == selected)
-                    .cloned();
-                if port < 1024 || ports.all().contains(&port) {
-                    s.event("Укажите другой локальный порт NekoBox");
-                } else if let Some(server) = server {
-                    let id = server.id;
-                    let gateway = s.current.and(s.active_ports).map(|p| p.socks);
-                    s.comparing = true;
-                    s.comparison = None;
-                    let job = crate::diagnostics::compare(
-                        paths.clone(),
-                        server,
-                        s.config.settings.clone(),
-                        limiter.clone(),
-                        port,
-                        gateway,
-                    );
-                    comparison = Some((id, route_tx.borrow().generation, tokio::spawn(job)));
-                }
-            }
             Some(Command::CheckIp) if ip_probe.is_none() => {
                 if let Some((_, core)) = active.as_ref() {
                     let endpoint = core.endpoint.clone();
@@ -434,9 +402,6 @@ pub(crate) async fn run_with_browser(
                     )
                 };
                 if probe != previous_probe {
-                    if let Some((_, _, task)) = comparison.take() {
-                        task.abort();
-                    }
                     previous_probe = probe;
                     abort(&mut round);
                     epoch += 1;
@@ -452,8 +417,6 @@ pub(crate) async fn run_with_browser(
                             s.quality.get(&id).is_none_or(|q| q.current_ms.is_none())
                         });
                         s.quality.clear();
-                        s.comparison = None;
-                        s.comparing = false;
                         s.probing = false;
                         s.pending_checks.clear();
                         if s.desired {
@@ -621,26 +584,6 @@ pub(crate) async fn run_with_browser(
             let mut s = state.lock().unwrap();
             s.probing = false;
             s.pending_checks.clear();
-            s.comparison = None;
-        }
-        if let Some((id, generation, task)) = &comparison {
-            let selected = state.lock().unwrap().current.or(cfg.primary);
-            if Some(*id) != selected
-                || *generation != route_tx.borrow().generation
-                || !cfg.visible_servers().any(|v| v.id == *id)
-            {
-                task.abort();
-                comparison = None;
-                state.lock().unwrap().comparing = false;
-            } else if task.is_finished() {
-                let result = comparison.take().unwrap().2.await;
-                let mut s = state.lock().unwrap();
-                s.comparing = false;
-                match result {
-                    Ok(value) => s.comparison = Some(value),
-                    Err(_) => s.event("Сравнение маршрутов прервано"),
-                }
-            }
         }
         let core_ok = paths.ready(cfg.settings.core);
         if cfg.settings.core != previous_core {
@@ -1151,9 +1094,6 @@ pub(crate) async fn run_with_browser(
     abort(&mut round);
     abort(&mut importer);
     abort(&mut ip_probe);
-    if let Some((_, _, task)) = comparison {
-        task.abort();
-    }
     if let Some((_, j)) = active_probe.take() {
         j.abort();
     }

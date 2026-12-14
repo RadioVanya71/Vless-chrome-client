@@ -1,6 +1,5 @@
 //! Provider data is never passed through as arbitrary Xray configuration.
 mod clash;
-mod neko;
 use crate::model::{Config, Server, UnavailableProfile};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose as b64, Engine};
@@ -13,9 +12,6 @@ use uuid::Uuid;
 const LIMIT: usize = 2 * 1024 * 1024;
 pub fn parse_link(input: &str) -> Result<Server> {
     ensure!(input.len() <= 16384, "Ссылка слишком длинная");
-    if input.starts_with("nekoray://") {
-        return neko::parse(input);
-    }
     let u = Url::parse(input).map_err(|_| anyhow::anyhow!("Некорректная ссылка"))?;
     ensure!(
         u.scheme() == "vless" && u.password().is_none(),
@@ -370,7 +366,7 @@ fn string_list<'a>(value: &'a Value, field: &str) -> Result<Vec<&'a str>> {
     }
 }
 
-/// Read only a VLESS outbound from exported sing-box/NekoRay JSON. The surrounding
+/// Read only a VLESS outbound from exported sing-box JSON. The surrounding
 /// configuration and the original JSON are never given to either core.
 fn sing_box_profile(profile: &Value) -> Result<Server> {
     check_fields(
@@ -394,7 +390,7 @@ fn sing_box_profile(profile: &Value) -> Result<Server> {
         profile["type"] == "vless",
         "Ожидается исходящий профиль VLESS"
     );
-    // NekoRay includes domain_strategy even with the default resolver. Accept
+    // Some exports include domain_strategy even with the default resolver. Accept
     // only a family preference, never a DNS endpoint or arbitrary dial options.
     let legacy = string_field(profile, "domain_strategy")?.unwrap_or_default();
     let modern = match profile.get("domain_resolver") {
@@ -614,10 +610,6 @@ fn parse_entry(value: &Value) -> Result<Server> {
     }
 }
 
-pub fn compare(server: &Server, reference: &str) -> Result<Vec<&'static str>> {
-    Ok(server.connection_differences(&one_profile(reference)?))
-}
-
 pub fn one_profile(reference: &str) -> Result<Server> {
     ensure!(reference.len() <= LIMIT, "Конфигурация слишком большая");
     let list = entries(reference.trim().trim_start_matches('\u{feff}'))?;
@@ -770,9 +762,9 @@ fn parse_entries(input: &str, show_unavailable: bool) -> Result<ImportReport> {
         "Получена веб-страница вместо подписки"
     );
     let decoded;
-    let is_link_list = input.lines().any(|line| {
-        line.trim_start().starts_with("vless://") || line.trim_start().starts_with("nekoray://")
-    });
+    let is_link_list = input
+        .lines()
+        .any(|line| line.trim_start().starts_with("vless://"));
     let body =
         if is_link_list || input.starts_with(['[', '{', '"']) || clash::looks_like_yaml(input) {
             input
@@ -831,7 +823,6 @@ fn valid_server_name(s: &str) -> bool {
         && (Host::parse(s).is_ok() || s.parse::<std::net::IpAddr>().is_ok())
 }
 fn unavailable_profile(link: &str, index: usize, error: &anyhow::Error) -> UnavailableProfile {
-    // Neko links store the entire configuration in the fragment, not a label.
     let url = (link.len() <= 16384 && link.starts_with("vless://"))
         .then(|| Url::parse(link).ok())
         .flatten();

@@ -44,8 +44,7 @@ pub(super) fn english(text: &str) -> &str {
         "Можно сменить DNS в настройках sing-box. Сервис doh.pub будет получать имена VPN-серверов по HTTPS." => "You can change the sing-box resolver. This sends VPN server names to doh.pub over HTTPS.",
         "Выбрать DNS doh.pub и повторить" => "Use doh.pub DNS and retry",
         "sing-box · DNS через doh.pub" => "sing-box · DNS via doh.pub",
-        "Как в NekoRay 4, sing-box отправляет имена VPN-серверов в doh.pub по HTTPS. Для этих серверов Xray отключён, включая сравнение." =>
-            "As in NekoRay 4, sing-box sends VPN server names to doh.pub over HTTPS. This disables Xray for these domains, including comparisons.",
+"sing-box отправляет имена VPN-серверов в doh.pub по HTTPS. Для этих серверов Xray отключён." => "sing-box sends VPN server names to doh.pub over HTTPS. This disables Xray for these domains.",
         "Отключить" => "Disconnect",
         "Отключено" => "Disconnected",
         "Отключено: проксируемый трафик заблокирован" => "Disconnected · VPN routes blocked",
@@ -92,11 +91,6 @@ pub(super) fn english(text: &str) -> &str {
         "Удалить" => "Remove",
         "Добавить" => "Add",
         "Поиск по домену" => "Search domains",
-        "Сравнить с рабочим профилем NekoBox" => "Compare with working NekoBox profile",
-        "Сравнить и очистить ввод" => "Compare and clear input",
-        "Параметры профиля совпадают" => "Profile fields match",
-        "Вставьте VLESS-ссылку или JSON с одним исходящим профилем sing-box. Результат покажет имена полей с различиями." =>
-            "Paste a VLESS link or a sing-box JSON export with one outbound profile to compare its fields.",
         "Правила применяются сверху вниз к HTTP-входам выбранных сайтов и исключений" => "Rules apply in order to the selected-sites and exceptions HTTP ports",
         "Точное совпадение" => "Exact match",
         "Домен и поддомены" => "Domain and subdomains",
@@ -187,12 +181,6 @@ pub(super) fn english(text: &str) -> &str {
         "Готовность ядер, локальный прокси и результаты HTTPS-проверок" => "Core availability, local proxy and HTTPS checks",
         "Скопировать безопасный отчёт" => "Copy redacted report",
         "Скопировать отчёт по этому серверу" => "Copy redacted report for this server",
-        "Сравнить с NekoBox" => "Compare with NekoBox",
-        "Сравниваем маршруты…" => "Comparing routes…",
-        "SOCKS5 клиента" => "Client SOCKS5",
-        "Укажите другой локальный порт NekoBox" => "Choose a different local NekoBox port",
-        "Запустите тот же сервер в NekoBox. Клиент проверит HTTPS через его локальный SOCKS5 и отдельно через каждое ядро. Маршрут браузера сохранится." =>
-            "Start the same server in NekoBox. This checks HTTPS via its local SOCKS5 and each bundled core while keeping your browser route.",
         _ => text,
     }
 }
