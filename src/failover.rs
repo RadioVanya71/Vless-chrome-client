@@ -331,8 +331,9 @@ pub(crate) async fn run_with_browser(
                         s.probing = false;
                         s.pending_checks.clear();
                     }
-                    open_browser = matches!(connect, Command::ConnectBrowser)
-                        || s.config.settings.launch_chrome;
+                    open_browser = !s.config.settings.main_chrome
+                        && (matches!(connect, Command::ConnectBrowser)
+                            || s.config.settings.launch_chrome);
                     s.desired = true;
                     s.status = "Проверка подключения…".into();
                     next_check = Instant::now();
@@ -986,7 +987,9 @@ pub(crate) async fn run_with_browser(
                             s.status = connection_status(false).into();
                             s.event(connection_status(false));
                             drop(s);
-                            if launch_browser(&cfg.settings, &dir, ports).is_err() {
+                            if !cfg.settings.main_chrome
+                                && launch_browser(&cfg.settings, &dir, ports).is_err()
+                            {
                                 event(&state, "Браузер не запущен. Проверьте путь к EXE");
                             }
                         }

@@ -112,6 +112,7 @@ pub struct App {
     details: Option<uuid::Uuid>,
     notice: Option<&'static str>,
     rules: features::Rules,
+    chrome_setup: Option<anyhow::Result<std::path::PathBuf>>,
 }
 
 impl App {
@@ -171,6 +172,7 @@ impl App {
             details: None,
             notice: None,
             rules: features::Rules::default(),
+            chrome_setup: None,
         }
     }
 
@@ -442,7 +444,12 @@ impl App {
                         Page::Applications => features::applications(ui, &mut s, &mut cmds),
                         Page::Sites => self.rules.show(ui, &mut s, &mut cmds),
                         Page::Subscriptions => self.subscriptions(ui, &mut s, &mut cmds),
-                        Page::Settings => settings(ui, &mut s.config.settings, &mut cmds),
+                        Page::Settings => settings(
+                            ui,
+                            &mut s.config.settings,
+                            &mut cmds,
+                            &mut self.chrome_setup,
+                        ),
                         Page::Journal => {
                             features::diagnostics(ui, &s, &mut cmds);
                             journal(ui, &s);
@@ -705,6 +712,8 @@ fn connection_status(ui: &mut egui::Ui, s: &State, compact: bool) -> bool {
                     elapsed % 60
                 ),
             );
+        } else if !s.desired && s.config.settings.main_chrome {
+            muted(ui, "Основной Chrome · через расширение");
         } else if !s.desired {
             muted(
                 ui,
@@ -789,7 +798,9 @@ fn connection_controls(
                     muted(ui, s.config.mode.label());
                 });
             }
-            if connected {
+            if connected && s.config.settings.main_chrome {
+                muted(ui, "В расширении Chrome выберите «Все сайты». Перед отключением VPN выберите «Выключен».");
+            } else if connected {
                 let label = format!(
                     "{} {}",
                     tr(ui.ctx(), "Открыть"),
@@ -891,11 +902,15 @@ fn connection_controls(
                     destination = Some(page);
                 }
             } else {
-                let label = format!(
-                    "{} {}",
-                    tr(ui.ctx(), "Подключить и открыть"),
-                    s.config.settings.browser.label()
-                );
+                let label = if s.config.settings.main_chrome {
+                    "Подключить".to_owned()
+                } else {
+                    format!(
+                        "{} {}",
+                        tr(ui.ctx(), "Подключить и открыть"),
+                        s.config.settings.browser.label()
+                    )
+                };
                 if ui
                     .add_enabled_ui(s.proxy_ready, |ui| {
                         ui.add_sized([width, 44.], action(ui, &label))
@@ -903,7 +918,11 @@ fn connection_controls(
                     .inner
                     .clicked()
                 {
-                    cmds.push(Command::ConnectBrowser);
+                    cmds.push(if s.config.settings.main_chrome {
+                        Command::Connect
+                    } else {
+                        Command::ConnectBrowser
+                    });
                 }
             }
         }
@@ -1069,6 +1088,7 @@ fn technical_details(
                     ports.socks, ports.http
                 ));
                 if !s.desired
+                    && !s.config.settings.main_chrome
                     && !s.config.settings.launch_chrome
                     && setup_action(s).is_none()
                     && ui
@@ -1231,7 +1251,7 @@ fn servers(
     if total > 0 && s.config.mode == Mode::Manual && !s.desired {
         muted(
             ui,
-            "Дважды нажмите на название сервера, чтобы подключиться и открыть браузер.",
+            "Дважды нажмите на название сервера, чтобы подключиться.",
         );
     }
     refresh_feedback(ui, s);
@@ -1523,7 +1543,12 @@ fn unavailable_profiles(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command
     }
 }
 
-fn settings(ui: &mut egui::Ui, c: &mut Settings, cmds: &mut Vec<Command>) {
+fn settings(
+    ui: &mut egui::Ui,
+    c: &mut Settings,
+    cmds: &mut Vec<Command>,
+    setup: &mut Option<anyhow::Result<std::path::PathBuf>>,
+) {
     page_title(
         ui,
         "Настройки",
@@ -1537,6 +1562,49 @@ fn settings(ui: &mut egui::Ui, c: &mut Settings, cmds: &mut Vec<Command>) {
             cmds.push(Command::Save);
         }
         muted(ui,"Убирает LTE из списков, проверок и автовыбора. Текущее подключение через LTE прервётся.");
+    });
+    card(ui, SURFACE, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button(tr(ui.ctx(), "Настроить основной Chrome"))
+                .clicked()
+            {
+                *setup = Some(crate::chrome::setup_main());
+                if matches!(setup, Some(Ok(_))) {
+                    c.main_chrome = true;
+                    cmds.push(Command::Save);
+                }
+            }
+            if ui
+                .checkbox(
+                    &mut c.main_chrome,
+                    tr(ui.ctx(), "Подключаться без отдельного окна"),
+                )
+                .changed()
+            {
+                cmds.push(Command::Save);
+            }
+        });
+        if let Some(Err(e)) = setup {
+            ui.colored_label(tone(ui.ctx(), ERROR), e.to_string());
+        }
+        if c.main_chrome {
+            muted(ui, "В chrome://extensions включите режим разработчика и нажмите «Загрузить распакованное расширение».");
+            if let Some(Ok(path)) = setup {
+                if ui
+                    .button(tr(ui.ctx(), "Скопировать путь к папке extension"))
+                    .clicked()
+                {
+                    ui.ctx().copy_text(path.display().to_string());
+                }
+            }
+            muted(ui,"Выберите папку extension из архива. Подключитесь в клиенте и выберите «Все сайты» в расширении.");
+        } else {
+            muted(
+                ui,
+                "Используйте привычный профиль Chrome с уже открытыми аккаунтами.",
+            );
+        }
     });
     macro_rules! number {
         ($ui:expr, $label:expr, $value:expr, $range:expr) => {{
@@ -1621,28 +1689,38 @@ fn settings(ui: &mut egui::Ui, c: &mut Settings, cmds: &mut Vec<Command>) {
         );
     });
     card(ui, SURFACE, |ui| {
-        ui.label(RichText::new(tr(ui.ctx(), "Браузер")).size(18.0).strong());
-        egui::ComboBox::from_id_salt("browser")
-            .selected_text(tr(ui.ctx(), c.browser.label()))
-            .show_ui(ui, |ui| {
-                for browser in crate::chrome::Browser::ALL {
-                    if ui
-                        .selectable_value(&mut c.browser, browser, tr(ui.ctx(), browser.label()))
-                        .changed()
-                    {
-                        c.chrome_path.clear();
+        ui.label(
+            RichText::new(tr(ui.ctx(), "Отдельный браузер"))
+                .size(18.0)
+                .strong(),
+        );
+        ui.add_enabled_ui(!c.main_chrome, |ui| {
+            egui::ComboBox::from_id_salt("browser")
+                .selected_text(tr(ui.ctx(), c.browser.label()))
+                .show_ui(ui, |ui| {
+                    for browser in crate::chrome::Browser::ALL {
+                        if ui
+                            .selectable_value(
+                                &mut c.browser,
+                                browser,
+                                tr(ui.ctx(), browser.label()),
+                            )
+                            .changed()
+                        {
+                            c.chrome_path.clear();
+                        }
                     }
-                }
-            });
-        ui.checkbox(
-            &mut c.launch_chrome,
-            tr(ui.ctx(), "Открывать отдельный профиль после подключения"),
-        );
-        ui.add(
-            egui::TextEdit::singleline(&mut c.chrome_path)
-                .desired_width(f32::INFINITY)
-                .hint_text(tr(ui.ctx(), "Путь к EXE браузера")),
-        );
+                });
+            ui.checkbox(
+                &mut c.launch_chrome,
+                tr(ui.ctx(), "Открывать отдельный профиль после подключения"),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut c.chrome_path)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(tr(ui.ctx(), "Путь к EXE браузера")),
+            );
+        });
     });
     card(ui, SURFACE, |ui| {
         ui.label(
@@ -1895,6 +1973,27 @@ mod tests {
             );
         }
         home_frame(app, ctx, size, vec![])
+    }
+
+    #[test]
+    fn main_profile_uses_connect_without_opening_a_window() {
+        let size = egui::vec2(820., 628.);
+        let ctx = egui::Context::default();
+        let (mut app, mut rx) = home_fixture(&ctx, Mode::Manual, false);
+        app.page = Page::Settings;
+        let settings = home_frame(&mut app, &ctx, size, vec![]);
+        text_rect(&settings, "Настроить основной Chrome");
+        click(
+            &mut app,
+            &ctx,
+            size,
+            text_rect(&settings, "Подключаться без отдельного окна"),
+        );
+        assert!(matches!(rx.try_recv(), Ok(Command::Save)));
+        app.page = Page::Connection;
+        let frame = home_frame(&mut app, &ctx, size, vec![]);
+        click(&mut app, &ctx, size, text_rect(&frame, "Подключить"));
+        assert!(matches!(rx.try_recv(), Ok(Command::Connect)));
     }
 
     #[test]

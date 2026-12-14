@@ -182,3 +182,81 @@ mod tests {
         assert!(!a.iter().any(|s| s.contains("direct://")));
     }
 }
+
+/// Register only for this Windows account. Chrome itself asks the user to
+/// load the unpacked extension. No browser profile files are touched.
+pub(crate) fn setup_main() -> Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    let root = exe
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Папка приложения недоступна"))?;
+    let manifest = native_manifest(root)?;
+    let dest = crate::config::data_dir()?.join(format!("{}.json", crate::native::HOST));
+    std::fs::write(&dest, serde_json::to_vec_pretty(&manifest)?)?;
+    register(&dest)?;
+    if let Some(chrome) = discover(&Settings::default()) {
+        let _ = Command::new(chrome).arg("chrome://extensions/").spawn();
+    }
+    Ok(root.join("extension"))
+}
+
+fn native_manifest(root: &Path) -> Result<serde_json::Value> {
+    let path = root.join("vless-native-host.exe");
+    ensure!(
+        path.is_file() && root.join("extension/manifest.json").is_file(),
+        "Распакуйте всю папку приложения вместе с расширением"
+    );
+    Ok(serde_json::json!({
+        "name": crate::native::HOST,
+        "type":"stdio",
+        "path":path,
+        "description":"VLESS Chrome Client",
+        "allowed_origins":[crate::native::EXTENSION_ORIGIN]
+    }))
+}
+
+#[cfg(windows)]
+fn register(dest: &Path) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    let key = format!(
+        r"HKCU\Software\Google\Chrome\NativeMessagingHosts\{}",
+        crate::native::HOST
+    );
+    let system = std::env::var_os("SystemRoot")
+        .ok_or_else(|| anyhow::anyhow!("Не найдена папка Windows"))?;
+    let status = Command::new(PathBuf::from(system).join("System32/reg.exe"))
+        .args(["add", &key, "/ve", "/t", "REG_SZ", "/d"])
+        .arg(dest)
+        .arg("/f")
+        .creation_flags(0x08000000)
+        .output()?
+        .status;
+    ensure!(
+        status.success(),
+        "Не удалось зарегистрировать расширение для текущего пользователя"
+    );
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn register(_: &Path) -> Result<()> {
+    bail!("Требуется Windows")
+}
+
+#[test]
+fn setup_checks_companions_and_only_allows_the_bundled_extension() {
+    let dir = std::env::temp_dir().join(format!("Chrome тест {}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(dir.join("extension")).unwrap();
+    assert!(native_manifest(&dir).is_err());
+    let host = dir.join("vless-native-host.exe");
+    std::fs::write(&host, []).unwrap();
+    assert!(native_manifest(&dir).is_err());
+    std::fs::write(dir.join("extension/manifest.json"), []).unwrap();
+    let m = native_manifest(&dir).unwrap();
+    assert_eq!(m["path"], host.to_str().unwrap());
+    assert_eq!(
+        m["allowed_origins"],
+        serde_json::json!([crate::native::EXTENSION_ORIGIN])
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
