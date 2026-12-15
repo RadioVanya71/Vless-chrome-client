@@ -475,6 +475,7 @@ pub struct RefreshFeedback {
 }
 
 pub struct State {
+    pub(crate) extension_seen: Option<(std::time::Instant, bool)>,
     pub(crate) updates: crate::updates::Status,
     pub config: Config,
     pub quality: HashMap<Uuid, Quality>,
@@ -497,9 +498,16 @@ pub struct State {
     pub traffic: crate::traffic::Rates,
 }
 impl State {
+    pub fn extension_status(&self) -> Option<bool> {
+        self.extension_seen
+            .filter(|(last, _)| last.elapsed() < std::time::Duration::from_secs(5))
+            .map(|(_, active)| active)
+    }
+
     pub fn new(config: Config) -> Self {
         Self {
             config,
+            extension_seen: None,
             updates: Default::default(),
             quality: HashMap::new(),
             current: None,

@@ -112,7 +112,6 @@ pub struct App {
     details: Option<uuid::Uuid>,
     notice: Option<&'static str>,
     rules: features::Rules,
-    update_token: zeroize::Zeroizing<String>,
     chrome_setup: Option<anyhow::Result<std::path::PathBuf>>,
 }
 
@@ -173,7 +172,6 @@ impl App {
             details: None,
             notice: None,
             rules: features::Rules::default(),
-            update_token: Default::default(),
             chrome_setup: None,
         }
     }
@@ -454,13 +452,7 @@ impl App {
                         Page::Applications => features::applications(ui, &mut s, &mut cmds),
                         Page::Sites => self.rules.show(ui, &mut s, &mut cmds),
                         Page::Subscriptions => self.subscriptions(ui, &mut s, &mut cmds),
-                        Page::Settings => settings(
-                            ui,
-                            &mut s,
-                            &mut cmds,
-                            &mut self.chrome_setup,
-                            &mut self.update_token,
-                        ),
+                        Page::Settings => settings(ui, &mut s, &mut cmds, &mut self.chrome_setup),
                         Page::Journal => {
                             features::diagnostics(ui, &s, &mut cmds);
                             journal(ui, &s);
@@ -677,7 +669,11 @@ fn connection_status(ui: &mut egui::Ui, s: &State, compact: bool) -> bool {
         .and_then(|q| q.current_ms);
     let checking = s.status == "Проверка соединения браузера…";
     let connected = s.desired && confirmed.is_some() && !checking;
-    let (status, color) = if connected {
+    let awaiting_extension =
+        connected && s.config.settings.main_chrome && s.extension_status() != Some(true);
+    let (status, color) = if awaiting_extension {
+        ("Прокси Chrome не подтверждён", WARN)
+    } else if connected {
         ("VPN подключён", GOOD)
     } else if s.desired {
         (s.status.as_str(), WARN)
@@ -691,7 +687,7 @@ fn connection_status(ui: &mut egui::Ui, s: &State, compact: bool) -> bool {
         if !compact {
             shield(
                 ui,
-                if connected {
+                if connected && !awaiting_extension {
                     GOOD
                 } else if s.desired {
                     WARN
@@ -810,7 +806,17 @@ fn connection_controls(
                 });
             }
             if connected && s.config.settings.main_chrome {
-                muted(ui, "В расширении Chrome выберите «Все сайты». Перед отключением VPN выберите «Выключен».");
+                match s.extension_status() {
+                    Some(true) => muted(ui, "Расширение Chrome управляет прокси."),
+                    Some(false) => muted(
+                        ui,
+                        "Проверьте режим в расширении Chrome и настройки других прокси.",
+                    ),
+                    None => muted(
+                        ui,
+                        "Откройте основной Chrome и проверьте расширение в настройках клиента.",
+                    ),
+                }
             } else if connected {
                 let label = format!(
                     "{} {}",
@@ -1558,7 +1564,6 @@ fn update_controls(
     ui: &mut egui::Ui,
     c: &mut Settings,
     status: &mut crate::updates::Status,
-    token: &mut String,
     cmds: &mut Vec<Command>,
 ) {
     card(ui, SURFACE, |ui| {
@@ -1618,28 +1623,6 @@ fn update_controls(
                 }
             }
         }
-        ui.collapsing(tr(ui.ctx(),"Доступ к закрытому репозиторию"),|ui| {
-            muted(ui,"Создайте токен только для RadioVanya71/Vless-chrome-client с правом Contents → Read-only. Windows зашифрует его для текущего пользователя.");
-            ui.hyperlink_to(tr(ui.ctx(),"Создать токен на GitHub"), "https://github.com/settings/personal-access-tokens/new");
-            let field=ui.add(egui::TextEdit::singleline(token).password(true).hint_text(tr(ui.ctx(),"Токен GitHub")).desired_width(f32::INFINITY));
-            ui.horizontal_wrapped(|ui| {
-                let can_edit=!status.busy && !status.request;
-                let save=ui.add_enabled(can_edit && !token.trim().is_empty(),egui::Button::new(tr(ui.ctx(),"Сохранить и проверить"))).clicked();
-                let remove=status.saved_token && ui.add_enabled(can_edit,egui::Button::new(tr(ui.ctx(),"Удалить токен"))).clicked();
-                if save || remove {
-                    if crate::updates::set_token(save.then_some(token.as_str())).is_ok() {
-                        status.saved_token=save;
-                        status.request=save;
-                        status.message=if save {"Токен сохранён."} else {"Токен удалён."};
-                    }else{status.message="Проверьте токен и доступ к папке настроек.";}
-                    token.zeroize();
-                    if let Some(mut history)=egui::TextEdit::load_state(ui.ctx(),field.id){
-                        history.clear_undoer();
-                        history.store(ui.ctx(),field.id);
-                    }
-                }
-            });
-        });
     });
 }
 
@@ -1648,8 +1631,8 @@ fn settings(
     state: &mut State,
     cmds: &mut Vec<Command>,
     setup: &mut Option<anyhow::Result<std::path::PathBuf>>,
-    token: &mut String,
 ) {
+    let extension_status = state.extension_status();
     let c = &mut state.config.settings;
     page_title(
         ui,
@@ -1668,7 +1651,7 @@ fn settings(
     card(ui, SURFACE, |ui| {
         ui.horizontal_wrapped(|ui| {
             if ui
-                .button(tr(ui.ctx(), "Настроить основной Chrome"))
+                .button(tr(ui.ctx(), "Установить расширение Chrome"))
                 .clicked()
             {
                 *setup = Some(crate::chrome::setup_main());
@@ -1690,7 +1673,21 @@ fn settings(
         if let Some(Err(e)) = setup {
             ui.colored_label(tone(ui.ctx(), ERROR), e.to_string());
         }
-        if c.main_chrome {
+        if c.main_chrome && extension_status.is_some() {
+            muted(
+                ui,
+                "Расширение на связи. Прокси переключается вместе с VPN.",
+            );
+        } else if c.main_chrome && crate::native::store_id().is_some() {
+            muted(
+                ui,
+                "Подтвердите установку в Chrome Web Store. Оставьте основной Chrome открытым.",
+            );
+        } else if c.main_chrome {
+            muted(
+                ui,
+                "Расширение пока не опубликовано в магазине. Доступна ручная установка.",
+            );
             muted(ui, "В chrome://extensions включите режим разработчика и нажмите «Загрузить распакованное расширение».");
             if let Some(Ok(path)) = setup {
                 if ui
@@ -1700,7 +1697,10 @@ fn settings(
                     ui.ctx().copy_text(path.display().to_string());
                 }
             }
-            muted(ui,"Выберите папку extension из архива. Подключитесь в клиенте и выберите «Все сайты» в расширении.");
+            muted(
+                ui,
+                "Выберите распакованную папку extension. Затем управляйте VPN из приложения.",
+            );
         } else {
             muted(
                 ui,
@@ -1708,7 +1708,7 @@ fn settings(
             );
         }
     });
-    update_controls(ui, c, &mut state.updates, token, cmds);
+    update_controls(ui, c, &mut state.updates, cmds);
     macro_rules! number {
         ($ui:expr, $label:expr, $value:expr, $range:expr) => {{
             $ui.label(tr($ui.ctx(), $label));
@@ -2109,7 +2109,7 @@ mod tests {
         let (mut app, mut rx) = home_fixture(&ctx, Mode::Manual, false);
         app.page = Page::Settings;
         let settings = home_frame(&mut app, &ctx, size, vec![]);
-        text_rect(&settings, "Настроить основной Chrome");
+        text_rect(&settings, "Установить расширение Chrome");
         click(
             &mut app,
             &ctx,

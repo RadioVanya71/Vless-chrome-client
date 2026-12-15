@@ -8,10 +8,27 @@ use serde::{Deserialize, Serialize};
 pub const HOST: &str = "com.radiovanya.vless_client";
 pub const EXTENSION_ORIGIN: &str = "chrome-extension://bmpdgpekoecdllipaagnmnmgipmfpphk/";
 
+// A store upload receives its own ID from Google. Do not treat the
+// unpacked development key as a published Chrome Web Store listing.
+fn valid_store_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))
+}
+pub fn store_id() -> Option<&'static str> {
+    option_env!("CHROME_WEB_STORE_ID").filter(|id| valid_store_id(id))
+}
+
+pub fn extension_origin() -> String {
+    store_id().map_or_else(
+        || EXTENSION_ORIGIN.into(),
+        |id| format!("chrome-extension://{id}/"),
+    )
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Status,
+    Sync { applied_port: Option<u16> },
     AddDomain { domain: String },
     RemoveDomain { domain: String },
     ReplaceRules { rules: Vec<Rule> },
@@ -19,6 +36,7 @@ pub enum Request {
 
 #[derive(Serialize)]
 pub struct Reply {
+    pub use_proxy: bool,
     pub error: Option<String>,
     pub status: Option<String>,
     pub server: Option<String>,
@@ -30,6 +48,7 @@ pub struct Reply {
 impl Reply {
     pub fn error(text: impl Into<String>) -> Self {
         Self {
+            use_proxy: false,
             error: Some(text.into()),
             status: None,
             server: None,
@@ -45,6 +64,7 @@ impl Reply {
             .visible_servers()
             .find(|s| Some(s.id) == state.current);
         Self {
+            use_proxy: state.config.settings.main_chrome && state.desired && state.proxy_ready,
             error: None,
             status: Some(state.status.clone()),
             server: server.map(|s| {
@@ -63,6 +83,28 @@ impl Reply {
 
 pub fn apply(state: &mut State, request: Request) -> (Reply, bool) {
     let update = match request {
+        Request::Sync { applied_port } => {
+            let accepted = state.active_ports.is_some_and(|p| {
+                applied_port.is_some_and(|v| [p.http, p.selected, p.except].contains(&v))
+            });
+            state.extension_seen = Some((std::time::Instant::now(), accepted));
+            // The background worker needs only the requested routing state
+            // and local ports. Do not repeatedly export server labels or rules.
+            return (
+                Reply {
+                    use_proxy: state.config.settings.main_chrome
+                        && state.desired
+                        && state.proxy_ready,
+                    error: None,
+                    status: None,
+                    server: None,
+                    core: None,
+                    ports: state.active_ports,
+                    rules: vec![],
+                },
+                false,
+            );
+        }
         Request::Status => return (Reply::status(state), false),
         Request::AddDomain { domain } => {
             Rule::new(&domain, Match::Exact, Action::Vpn).map(|rule| {
@@ -229,32 +271,42 @@ pub mod windows {
 
     pub fn host() -> Result<()> {
         ensure!(
-            std::env::args().nth(1).as_deref() == Some(EXTENSION_ORIGIN),
+            std::env::args().nth(1) == Some(extension_origin()),
             "Неизвестный источник"
         );
         let mut input = std::io::stdin().lock();
-        let mut len = [0; 4];
-        input.read_exact(&mut len)?;
-        let len = u32::from_le_bytes(len) as usize;
-        ensure!(len <= LIMIT, "Сообщение слишком большое");
-        let mut bytes = vec![0; len];
-        input.read_exact(&mut bytes)?;
-        let request = serde_json::from_slice::<Request>(&bytes)?;
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         let dir = config::data_dir()?;
-        let result =
-            rt.block_on(async { tokio::time::timeout(WAIT, forward(&dir, request)).await });
-        let reply = match result {
-            Ok(Ok(reply)) => reply,
-            _ => serde_json::to_vec(&Reply::error("Откройте приложение VLESS Chrome Client"))?,
-        };
         let mut output = std::io::stdout().lock();
-        output.write_all(&(reply.len() as u32).to_le_bytes())?;
-        output.write_all(&reply)?;
-        output.flush()?;
-        Ok(())
+        // Keep a single native process alive for the service worker. Popup
+        // messages still use Chrome's one-shot sendNativeMessage API.
+        loop {
+            let mut len = [0; 4];
+            if input.read(&mut len[..1])? == 0 {
+                return Ok(());
+            }
+            input.read_exact(&mut len[1..])?;
+            let len = u32::from_le_bytes(len) as usize;
+            ensure!(len <= LIMIT, "Сообщение слишком большое");
+            let mut bytes = vec![0; len];
+            input.read_exact(&mut bytes)?;
+            let request = serde_json::from_slice::<Request>(&bytes)?;
+            let sync = matches!(request, Request::Sync { .. });
+            let result =
+                rt.block_on(async { tokio::time::timeout(WAIT, forward(&dir, request)).await });
+            let reply = match result {
+                Ok(Ok(reply)) => reply,
+                _ => serde_json::to_vec(&Reply::error("Откройте приложение VLESS Chrome Client"))?,
+            };
+            output.write_all(&(reply.len() as u32).to_le_bytes())?;
+            output.write_all(&reply)?;
+            output.flush()?;
+            if !sync {
+                return Ok(());
+            }
+        }
     }
 
     #[cfg(test)]
@@ -301,6 +353,42 @@ pub mod windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_exact_chrome_ids_are_accepted() {
+        assert!(valid_store_id("abcdefghijklmnopabcdefghijklmnop"));
+        for bad in [
+            "",
+            "xyz",
+            "abcdefghijklmnopabcdefghijklmnop/",
+            "abcdefghijklmnopabcdefghijklmnoq",
+        ] {
+            assert!(!valid_store_id(bad));
+        }
+    }
+
+    #[test]
+    fn sync_tracks_user_intent_across_failover_and_disconnect() {
+        let mut state = State::new(crate::model::Config::default());
+        let ports = Ports::default();
+        state.proxy_ready = true;
+        state.active_ports = Some(ports);
+        state.desired = true;
+        let sync = |s: &mut State, applied_port| apply(s, Request::Sync { applied_port }).0;
+        assert!(!sync(&mut state, None).use_proxy);
+        state.config.settings.main_chrome = true;
+        let result = sync(&mut state, Some(ports.http));
+        assert!(result.use_proxy && result.rules.is_empty() && result.server.is_none());
+        assert_eq!(state.extension_status(), Some(true));
+        state.desired = false;
+        assert!(!sync(&mut state, None).use_proxy);
+        assert_eq!(state.extension_status(), Some(false));
+        state.extension_seen = Some((
+            std::time::Instant::now() - std::time::Duration::from_secs(30),
+            true,
+        ));
+        assert_eq!(state.extension_status(), None);
+    }
 
     #[test]
     fn native_messages_only_change_routing_and_return_labels() {

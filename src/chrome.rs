@@ -183,8 +183,15 @@ mod tests {
     }
 }
 
-/// Register only for this Windows account. Chrome itself asks the user to
-/// load the unpacked extension. No browser profile files are touched.
+fn install_page(id: Option<&str>) -> String {
+    id.map_or_else(
+        || "chrome://extensions/".into(),
+        |id| format!("https://chromewebstore.google.com/detail/{id}"),
+    )
+}
+
+/// Chrome always asks the user to confirm installation. Register the bridge
+/// for this account before opening the store, without editing profile files.
 pub(crate) fn setup_main() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
     let root = exe
@@ -194,9 +201,12 @@ pub(crate) fn setup_main() -> Result<PathBuf> {
     let dest = crate::config::data_dir()?.join(format!("{}.json", crate::native::HOST));
     std::fs::write(&dest, serde_json::to_vec_pretty(&manifest)?)?;
     register(&dest)?;
-    if let Some(chrome) = discover(&Settings::default()) {
-        let _ = Command::new(chrome).arg("chrome://extensions/").spawn();
-    }
+    let chrome =
+        discover(&Settings::default()).ok_or_else(|| anyhow::anyhow!("Google Chrome не найден"))?;
+    Command::new(chrome)
+        .arg(install_page(crate::native::store_id()))
+        .spawn()
+        .map_err(|_| anyhow::anyhow!("Не удалось открыть Google Chrome"))?;
     Ok(root.join("extension"))
 }
 
@@ -211,7 +221,7 @@ fn native_manifest(root: &Path) -> Result<serde_json::Value> {
         "type":"stdio",
         "path":path,
         "description":"VLESS Chrome Client",
-        "allowed_origins":[crate::native::EXTENSION_ORIGIN]
+        "allowed_origins":[crate::native::extension_origin()]
     }))
 }
 
@@ -256,7 +266,16 @@ fn setup_checks_companions_and_only_allows_the_bundled_extension() {
     assert_eq!(m["path"], host.to_str().unwrap());
     assert_eq!(
         m["allowed_origins"],
-        serde_json::json!([crate::native::EXTENSION_ORIGIN])
+        serde_json::json!([crate::native::extension_origin()])
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn use_the_store_only_when_a_published_id_is_configured() {
+    assert_eq!(install_page(None), "chrome://extensions/");
+    assert_eq!(
+        install_page(Some("abcdefghijklmnopabcdefghijklmnop")),
+        "https://chromewebstore.google.com/detail/abcdefghijklmnopabcdefghijklmnop"
+    );
 }

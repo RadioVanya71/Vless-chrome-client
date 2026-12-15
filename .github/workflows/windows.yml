@@ -12,12 +12,20 @@ jobs:
       archive: ${{ steps.portable.outputs.artifact-id }}
       tag: ${{ steps.package.outputs.tag }}
     env:
+      CHROME_WEB_STORE_ID: ${{ vars.CHROME_WEB_STORE_ID }}
       RUSTFLAGS: '-C target-feature=+crt-static'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Test Chrome proxy lifecycle and prepare store upload
+        shell: pwsh
+        run: |
+          node --test tests/extension.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/store-extension.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Install pinned Rust
         shell: pwsh
         run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
@@ -64,6 +72,9 @@ jobs:
           foreach ($file in 'vless-chrome-client.exe','xray.exe','sing-box.exe','extension/manifest.json','SHA256SUMS.txt') {
             if (!(Test-Path -LiteralPath "$app/$file" -PathType Leaf)) { throw "Missing $file" }
           }
+      - name: Check packaged native host and message framing
+        shell: pwsh
+        run: python tests/host-messages.py
       - uses: actions/upload-artifact@v4
         id: portable
         with:
@@ -78,6 +89,12 @@ jobs:
           path: dist/addon/
           compression-level: 6
           include-hidden-files: true
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chrome-Web-Store
+          path: dist/webstore/
           if-no-files-found: error
 
   release:

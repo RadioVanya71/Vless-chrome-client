@@ -1,6 +1,6 @@
-//! Download-only updater. Only GitHub's fixed API receives credentials. Never
+//! Public releases only. Never
 //! unpack a release into a live application directory or run downloaded code.
-use crate::{config, failover::Shared};
+use crate::failover::Shared;
 use reqwest::{header, Client, Response, StatusCode, Url};
 use ring::digest::{self, SHA256};
 use serde::Deserialize;
@@ -9,13 +9,11 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-use zeroize::Zeroizing;
 
 const REPO: &str = "https://api.github.com/repos/RadioVanya71/Vless-chrome-client";
 const ARCHIVE: &str = "VLESS-Chrome-Client-Windows-x64.zip";
 const MAX_ZIP: u64 = 256 * 1024 * 1024;
-const TOKEN_FILE: &str = "updates.dpapi";
-const ACCESS: &str = "Нет доступа к GitHub. Проверьте токен и право чтения репозитория.";
+const ACCESS: &str = "Публичные релизы пока недоступны.";
 const NETWORK: &str = "Не удалось связаться с GitHub. Попробуйте позже.";
 const INVALID: &str = "У релиза нет подходящего архива для Windows x64 с SHA-256.";
 const DISK: &str = "Не удалось сохранить обновление. Проверьте место на диске и права записи.";
@@ -26,26 +24,8 @@ type Checked<T> = Result<T, &'static str>;
 pub(crate) struct Status {
     pub request: bool,
     pub busy: bool,
-    pub saved_token: bool,
     pub message: &'static str,
     pub ready: Option<PathBuf>,
-}
-
-pub(crate) fn set_token(value: Option<&str>) -> anyhow::Result<()> {
-    let path = config::data_dir()?.join(TOKEN_FILE);
-    if let Some(value) = value {
-        let v = value.trim();
-        anyhow::ensure!(
-            !v.is_empty()
-                && v.len() <= 1024
-                && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
-            "Неверный формат токена"
-        );
-        config::save_protected(&path, v.as_bytes())?;
-    } else if path.exists() {
-        fs::remove_file(path)?;
-    }
-    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -200,24 +180,7 @@ async fn check(dir: &Path) -> Checked<Option<PathBuf>> {
         .timeout(Duration::from_secs(180))
         .build()
         .map_err(|_| NETWORK)?;
-    let token_path = dir.join(TOKEN_FILE);
-    let mut auth = None;
-    if token_path.exists() {
-        let blob = fs::read(token_path).map_err(|_| ACCESS)?;
-        let plain = Zeroizing::new(config::protect(&blob, false).map_err(|_| ACCESS)?);
-        let mut bytes = Zeroizing::new(b"Bearer ".to_vec());
-        bytes.extend_from_slice(&plain);
-        let mut value = header::HeaderValue::from_bytes(&bytes).map_err(|_| ACCESS)?;
-        value.set_sensitive(true);
-        auth = Some(value);
-    }
-    let api = |suffix: &str| {
-        let mut req = client.get(format!("{REPO}{suffix}"));
-        if let Some(value) = auth.as_ref() {
-            req = req.header(header::AUTHORIZATION, value.clone());
-        }
-        req
-    };
+    let api = |suffix: &str| client.get(format!("{REPO}{suffix}"));
     download(&client, dir, api).await
 }
 
@@ -278,7 +241,6 @@ async fn download(
                 .and_then(|h| h.to_str().ok())
                 .ok_or(INVALID)?,
         )?;
-        // Never forward the API Authorization header to a storage host.
         response = client.get(target).send().await.map_err(|_| NETWORK)?;
     }
     if response.status() != StatusCode::OK {
@@ -291,7 +253,6 @@ async fn download(
 
 pub async fn run(state: Shared, dir: PathBuf) {
     let mut next = Instant::now();
-    state.lock().unwrap().updates.saved_token = dir.join(TOKEN_FILE).is_file();
     loop {
         let start = {
             let mut s = state.lock().unwrap();
@@ -424,7 +385,7 @@ mod tests {
                 }
                 let req = String::from_utf8(buf).unwrap().to_ascii_lowercase();
                 assert!(req.starts_with(&format!("get {path} ")));
-                assert!(req.contains("authorization: bearer test-only"));
+                assert!(!req.contains("authorization:"));
                 let body = if path.ends_with("latest") {
                     meta.as_bytes()
                 } else {
@@ -452,9 +413,7 @@ mod tests {
             .unwrap();
         for _ in 0..2 {
             let path = download(&client, &dir, |suffix| {
-                client
-                    .get(format!("{base}{suffix}"))
-                    .bearer_auth("test-only")
+                client.get(format!("{base}{suffix}"))
             })
             .await
             .unwrap()

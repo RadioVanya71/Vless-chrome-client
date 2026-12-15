@@ -1,9 +1,34 @@
 {
   "manifest_version": 3,
   "name": "VLESS Chrome Client",
-  "version": "0.2.0",
-  "description": "Управление прокси VLESS для текущего профиля браузера.",
+  "version": "0.2.13",
+  "description": "Управляет прокси Chrome через VLESS Chrome Client для Windows и восстанавливает прежние настройки при отключении VPN.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxxpSNyGwzfJSRU3A1qAyMw+G91H/HJ2FIbmea4H39xz4adniKWM7hlFpIotMZ1IYPOOkUvKD+oDu3kNlqdMKcJirTcGWv1NDM5Pp16BzAXjgm9x6go98YVb+JsGJB4V9RDAy5pSceO3KRPXY5+gyaElCKtiUGN86rZt3zgtokDvVTct/R2yDgtZ7VmG/MQ+erdtNEHS/5zmT2KiyZgiRUkeAuDppGiGweE/kO8e14bNk78B/vm6DK/a8WUhz17EmR1VWuXfdpykmCPpp8d9QWy/YEapAtSBuy8pd728w9Jd1ASFmOvpYkuJADl0CElXoTOqxpr4Lo32i9iewaWYWCwIDAQAB",
-  "permissions": ["activeTab", "nativeMessaging", "privacy", "proxy", "storage"],
-  "action": {"default_popup": "popup.html", "default_title": "VLESS Chrome Client"}
+  "permissions": [
+    "activeTab",
+    "nativeMessaging",
+    "privacy",
+    "proxy",
+    "storage",
+    "alarms"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "VLESS Chrome Client",
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
 }

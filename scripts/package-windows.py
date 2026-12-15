@@ -2,6 +2,8 @@
 """Assemble the portable Windows x64 archive from built executables."""
 import argparse
 import hashlib
+import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -46,7 +48,13 @@ def main():
         subprocess.run(command, check=True)
         for name in ("LICENSE", "README.md", "THIRD_PARTY.md"):
             shutil.copy2(ROOT / name, app / name)
-        shutil.copy2(ROOT / "scripts/register-browser.ps1", app / "register-browser.ps1")
+        registration = (ROOT / "scripts/register-browser.ps1").read_text(encoding="utf-8")
+        store_id = os.environ.get("CHROME_WEB_STORE_ID")
+        if store_id:
+            if not re.fullmatch("[a-p]{32}", store_id):
+                raise ValueError("Invalid Chrome Web Store ID")
+            registration = registration.replace("bmpdgpekoecdllipaagnmnmgipmfpphk", store_id)
+        (app / "register-browser.ps1").write_text(registration, encoding="utf-8")
         (app / "docs").mkdir()
         for name in ("ARCHITECTURE.md", "VALIDATION.md", "WINDOWS-CHECKLIST.md"):
             shutil.copy2(ROOT / "docs" / name, app / "docs" / name)
