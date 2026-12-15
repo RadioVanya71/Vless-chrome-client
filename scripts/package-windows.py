@@ -15,6 +15,29 @@ ROOT = Path(__file__).resolve().parents[1]
 NAME = "VLESS-Chrome-Client-Windows-x64"
 
 
+def package_licenses(source, destination):
+    """Keep the GPL standalone and collect crate notices without hundreds of folders."""
+    destination.mkdir()
+    gpl = source / "GPL-3.0.txt"
+    shutil.copy2(gpl, destination / gpl.name)
+    notices = {}
+    for path in sorted(source.rglob("*"), key=lambda item: item.as_posix()):
+        if path.is_file() and path != gpl:
+            data = path.read_bytes()
+            notices.setdefault(data, []).append(path.relative_to(source).as_posix())
+    if not notices:
+        raise ValueError("Missing dependency licenses")
+
+    with (destination / "RUST-NOTICES.txt").open("wb") as out:
+        for data, paths in notices.items():
+            out.write(b"=" * 72 + b"\n")
+            for path in paths:
+                out.write(f"licenses/{path}\n".encode("utf-8"))
+            out.write(b"-" * 72 + b"\n")
+            out.write(data)
+            out.write(b"\n\n")
+
+
 def archive(path, directory, prefix):
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as output:
         for item in sorted(directory.rglob("*")):
@@ -58,8 +81,8 @@ def main():
         (app / "docs").mkdir()
         for name in ("ARCHITECTURE.md", "VALIDATION.md", "WINDOWS-CHECKLIST.md"):
             shutil.copy2(ROOT / "docs" / name, app / "docs" / name)
-        for name in ("extension", "licenses"):
-            shutil.copytree(ROOT / name, app / name)
+        shutil.copytree(ROOT / "extension", app / "extension")
+        package_licenses(ROOT / "licenses", app / "licenses")
 
         checksums = []
         for item in sorted(app.rglob("*")):

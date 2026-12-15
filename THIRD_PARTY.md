@@ -5,7 +5,7 @@ The portable ZIP ships the original MIT Rust client and two unmodified upstream 
 - Xray-core 26.11.9, MPL-2.0. [Source and license](https://github.com/XTLS/Xray-core/tree/v26.11.9)
 - sing-box 1.14.8, GPL-3.0-or-later. The full GPL text is included in `licenses/GPL-3.0.txt`. [Source and license](https://github.com/SagerNet/sing-box/tree/v1.14.8)
 
-This inventory comes from Cargo.lock/metadata and includes target-specific/build-only dependencies not necessarily linked into Windows. Available crate license/notice files are copied verbatim into licenses/. It is not an independent legal/security audit.
+This inventory comes from Cargo.lock/metadata and includes target-specific/build-only dependencies not necessarily linked into Windows. The portable ZIP combines crate license and notice files in `licenses/RUST-NOTICES.txt`. Each text is reproduced verbatim with the original relative paths listed above it. Identical texts appear once. It is not an independent legal/security audit.
 
 | Crate | Version | Declared license | Source |
 |---|---|---|---|

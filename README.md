@@ -1,4 +1,4 @@
-# VLESS Chrome Client 0.2.14
+# VLESS Chrome Client 0.2.15
 
 Портативный клиент для Windows 10/11 x64 на Rust. Отдельный профиль Chrome, Edge, Firefox или Brave, расширение Chrome/Chromium для обычного профиля и выборочный прокси для совместимых приложений. Для запуска достаточно обычной учётной записи Windows.
 
@@ -115,9 +115,9 @@ cargo test --locked
 
 Архивы появятся в `dist/`. Скрипт проверяет SHA‑256 официальных архивов ядер, добавляет лицензии и исходники соответствующих версий. `SHA256SUMS.txt` содержит хеши файлов портативного комплекта. Для сборки только приложения используйте `cargo build --locked --release --bins`.
 
-В GitHub Actions готовый архив Windows x64 доступен в разделе **Artifacts** успешного запуска **Build and test Windows x64**. Скачайте **VLESS-Chrome-Client-Windows-x64**, распакуйте ZIP и запустите из папки `VLESS-Chrome-Client-Windows-x64` файл `vless-chrome-client.exe`. Распаковывать исходники в `core-sources` не требуется. [Открыть GitHub Actions](https://github.com/RadioVanya71/Vless-chrome-client/actions/workflows/windows.yml)
+В GitHub Actions готовый архив Windows x64 доступен в разделе **Artifacts** успешного запуска **Build and test Windows x64**. Скачайте **VLESS-Chrome-Client-Windows-x64**. В Проводнике выберите **Извлечь всё…**, в WinRAR — **Извлечь в…**. Сразу укажите папку назначения, например рабочий стол. Когда распаковка завершится, откройте папку `VLESS-Chrome-Client-Windows-x64` и запустите `vless-chrome-client.exe`. Распаковывать исходники в `core-sources` не требуется. [Открыть GitHub Actions](https://github.com/RadioVanya71/Vless-chrome-client/actions/workflows/windows.yml)
 
-При отправке тега вида `v0.2.14`, точно соответствующего версии в `Cargo.toml`, Windows workflow после успешных тестов публикует ZIP из Actions в GitHub Releases под именем `VLESS-Chrome-Client-Windows-x64.zip`. Обычные коммиты и запросы на слияние релизов не создают.
+При отправке тега вида `v0.2.15`, точно соответствующего версии в `Cargo.toml`, Windows workflow после успешных тестов публикует ZIP из Actions в GitHub Releases под именем `VLESS-Chrome-Client-Windows-x64.zip`. Обычные коммиты и запросы на слияние релизов не создают.
 
 ## Документация
 
