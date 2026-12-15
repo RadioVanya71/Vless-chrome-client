@@ -677,7 +677,7 @@ fn technical_details(
                 if !s.desired
                     && !s.config.settings.main_chrome
                     && !s.config.settings.launch_chrome
-                    && home::can_connect(s)
+                    && s.config.can_connect()
                     && ui
                         .add_enabled(
                             s.proxy_ready,

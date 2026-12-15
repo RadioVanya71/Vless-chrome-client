@@ -341,6 +341,18 @@ pub struct Config {
     pub primary: Option<Uuid>,
 }
 impl Config {
+    pub fn can_connect(&self) -> bool {
+        self.can_connect_in(self.mode)
+    }
+    pub fn can_connect_in(&self, mode: Mode) -> bool {
+        let primary = self.visible_servers().find(|p| Some(p.id) == self.primary);
+        match mode {
+            Mode::Manual => primary.is_some(),
+            Mode::Automatic => self.visible_servers().any(|p| p.auto),
+            Mode::Backup => primary.is_some_and(|p| p.auto),
+        }
+    }
+
     pub fn visible_servers(&self) -> impl Iterator<Item = &Server> {
         self.servers.iter().filter(|v| self.settings.shows(v))
     }
@@ -475,6 +487,9 @@ pub struct RefreshFeedback {
 }
 
 pub struct State {
+    pub background: bool,
+    pub show_window: bool,
+    pub panel_seen: Option<std::time::Instant>,
     pub(crate) extension_seen: Option<(std::time::Instant, bool)>,
     pub(crate) updates: crate::updates::Status,
     pub config: Config,
@@ -498,6 +513,19 @@ pub struct State {
     pub traffic: crate::traffic::Rates,
 }
 impl State {
+    pub fn background_idle(&self, started: std::time::Instant) -> bool {
+        use std::time::Duration;
+        let idle = Duration::from_secs(30);
+        let panel_idle = self.panel_seen.unwrap_or(started).elapsed() >= idle;
+        let chrome_gone = self
+            .extension_seen
+            .map(|(at, _)| at)
+            .unwrap_or(started)
+            .elapsed()
+            >= idle;
+        panel_idle && !self.importing && (chrome_gone || (!self.desired && !self.probing))
+    }
+
     pub fn extension_status(&self) -> Option<bool> {
         self.extension_seen
             .filter(|(last, _)| last.elapsed() < std::time::Duration::from_secs(5))
@@ -508,6 +536,9 @@ impl State {
         Self {
             config,
             extension_seen: None,
+            background: false,
+            show_window: false,
+            panel_seen: None,
             updates: Default::default(),
             quality: HashMap::new(),
             current: None,

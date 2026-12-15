@@ -256,8 +256,10 @@ pub async fn run(state: Shared, dir: PathBuf) {
     loop {
         let start = {
             let mut s = state.lock().unwrap();
-            let start =
-                s.updates.request || (s.config.settings.auto_updates && Instant::now() >= next);
+            let start = s.updates.request
+                || (s.config.settings.auto_updates
+                    && (!s.background || s.desired)
+                    && Instant::now() >= next);
             if start {
                 s.updates.request = false;
                 s.updates.busy = true;

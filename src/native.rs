@@ -4,6 +4,8 @@ use crate::{
     routing::{self, Action, Match, Rule},
 };
 use serde::{Deserialize, Serialize};
+mod panel;
+pub(crate) use panel::dispatch;
 
 pub const HOST: &str = "com.radiovanya.vless_client";
 pub const EXTENSION_ORIGIN: &str = "chrome-extension://bmpdgpekoecdllipaagnmnmgipmfpphk/";
@@ -27,15 +29,46 @@ pub fn extension_origin() -> String {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    Status,
-    Sync { applied_port: Option<u16> },
-    AddDomain { domain: String },
-    RemoveDomain { domain: String },
-    ReplaceRules { rules: Vec<Rule> },
+    Dashboard {},
+    ShowClient {},
+    Connect {},
+    Disconnect {},
+    CheckAll {},
+    Select {
+        id: uuid::Uuid,
+    },
+    SetMode {
+        mode: crate::model::Mode,
+    },
+    SetAuto {
+        id: Option<uuid::Uuid>,
+        enabled: bool,
+    },
+    Import {
+        text: String,
+    },
+    Refresh {
+        id: Option<uuid::Uuid>,
+    },
+    Status {},
+    Sync {
+        applied_port: Option<u16>,
+    },
+    AddDomain {
+        domain: String,
+    },
+    RemoveDomain {
+        domain: String,
+    },
+    ReplaceRules {
+        rules: Vec<Rule>,
+    },
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 pub struct Reply {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dashboard: Option<Box<panel::Dashboard>>,
     pub use_proxy: bool,
     pub error: Option<String>,
     pub status: Option<String>,
@@ -46,8 +79,12 @@ pub struct Reply {
 }
 
 impl Reply {
+    fn ack() -> Self {
+        Self::default()
+    }
     pub fn error(text: impl Into<String>) -> Self {
         Self {
+            dashboard: None,
             use_proxy: false,
             error: Some(text.into()),
             status: None,
@@ -64,6 +101,7 @@ impl Reply {
             .visible_servers()
             .find(|s| Some(s.id) == state.current);
         Self {
+            dashboard: None,
             use_proxy: state.config.settings.main_chrome && state.desired && state.proxy_ready,
             error: None,
             status: Some(state.status.clone()),
@@ -92,6 +130,7 @@ pub fn apply(state: &mut State, request: Request) -> (Reply, bool) {
             // and local ports. Do not repeatedly export server labels or rules.
             return (
                 Reply {
+                    dashboard: None,
                     use_proxy: state.config.settings.main_chrome
                         && state.desired
                         && state.proxy_ready,
@@ -105,7 +144,7 @@ pub fn apply(state: &mut State, request: Request) -> (Reply, bool) {
                 false,
             );
         }
-        Request::Status => return (Reply::status(state), false),
+        Request::Status {} => return (Reply::status(state), false),
         Request::AddDomain { domain } => {
             Rule::new(&domain, Match::Exact, Action::Vpn).map(|rule| {
                 let mut rules = state.config.rules.clone();
@@ -124,6 +163,7 @@ pub fn apply(state: &mut State, request: Request) -> (Reply, bool) {
                 .collect()
         }),
         Request::ReplaceRules { rules } => Ok(rules),
+        _ => return (Reply::error("Требуется запущенный клиент"), false),
     };
     match update.and_then(|mut rules| routing::normalize_rules(&mut rules).map(|()| rules)) {
         Ok(rules) => {
@@ -269,6 +309,42 @@ pub mod windows {
         Ok(bytes.to_vec())
     }
 
+    pub fn open_existing(dir: &Path) -> Result<()> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let bytes = rt.block_on(async {
+            tokio::time::timeout(WAIT, forward(dir, Request::ShowClient {})).await
+        })??;
+        let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+        ensure!(value["error"].is_null(), "Окно клиента уже открыто");
+        Ok(())
+    }
+
+    // Only an explicit panel request may start the companion. Heartbeats never
+    // restart a stopped app. Never retry a state-changing message.
+    async fn dashboard(dir: &Path) -> Result<Vec<u8>> {
+        if let Ok(reply) = forward(dir, Request::Dashboard {}).await {
+            return Ok(reply);
+        }
+        let exe = std::env::current_exe()?.with_file_name("vless-chrome-client.exe");
+        let mut child = tokio::process::Command::new(exe)
+            .arg("--background")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        loop {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if let Ok(reply) = forward(dir, Request::Dashboard {}).await {
+                return Ok(reply);
+            }
+            if child.try_wait()?.is_some() {
+                anyhow::bail!("Клиент завершился");
+            }
+        }
+    }
+
     pub fn host() -> Result<()> {
         ensure!(
             std::env::args().nth(1) == Some(extension_origin()),
@@ -280,8 +356,7 @@ pub mod windows {
             .build()?;
         let dir = config::data_dir()?;
         let mut output = std::io::stdout().lock();
-        // Keep a single native process alive for the service worker. Popup
-        // messages still use Chrome's one-shot sendNativeMessage API.
+        // Chrome holds this process for the lifetime of the service worker port.
         loop {
             let mut len = [0; 4];
             if input.read(&mut len[..1])? == 0 {
@@ -290,12 +365,16 @@ pub mod windows {
             input.read_exact(&mut len[1..])?;
             let len = u32::from_le_bytes(len) as usize;
             ensure!(len <= LIMIT, "Сообщение слишком большое");
-            let mut bytes = vec![0; len];
+            let mut bytes = Zeroizing::new(vec![0; len]);
             input.read_exact(&mut bytes)?;
             let request = serde_json::from_slice::<Request>(&bytes)?;
-            let sync = matches!(request, Request::Sync { .. });
-            let result =
-                rt.block_on(async { tokio::time::timeout(WAIT, forward(&dir, request)).await });
+            let result = rt.block_on(async {
+                if matches!(request, Request::Dashboard {}) {
+                    tokio::time::timeout(Duration::from_secs(15), dashboard(&dir)).await
+                } else {
+                    tokio::time::timeout(WAIT, forward(&dir, request)).await
+                }
+            });
             let reply = match result {
                 Ok(Ok(reply)) => reply,
                 _ => serde_json::to_vec(&Reply::error("Откройте приложение VLESS Chrome Client"))?,
@@ -303,9 +382,6 @@ pub mod windows {
             output.write_all(&(reply.len() as u32).to_le_bytes())?;
             output.write_all(&reply)?;
             output.flush()?;
-            if !sync {
-                return Ok(());
-            }
         }
     }
 
@@ -391,7 +467,7 @@ mod tests {
     }
 
     #[test]
-    fn native_messages_only_change_routing_and_return_labels() {
+    fn native_rules_validate_domains_and_reject_unknown_fields() {
         let mut state = State::new(crate::model::Config::default());
         let (reply, changed) = apply(
             &mut state,
@@ -409,6 +485,9 @@ mod tests {
         );
         assert!(!changed && reply.error.is_some());
         assert_eq!(state.config.rules.len(), 1);
-        assert!(serde_json::from_str::<Request>(r#"{"command":"connect"}"#).is_err());
+        assert!(
+            serde_json::from_str::<Request>(r#"{"command":"connect","executable":"other"}"#)
+                .is_err()
+        );
     }
 }

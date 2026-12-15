@@ -75,6 +75,23 @@ jobs:
       - name: Check packaged native host and message framing
         shell: pwsh
         run: python tests/host-messages.py
+      - name: Test the packaged extension in Chromium with the local VLESS peer
+        if: env.CHROME_WEB_STORE_ID == ''
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          python -m pip install playwright==1.56.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m playwright install --no-shell chromium
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:XRAY_BINARY = (Resolve-Path runtime/xray.exe).Path
+          python scripts/e2e.py --chrome-panel
+      - uses: actions/upload-artifact@v4
+        if: env.CHROME_WEB_STORE_ID == ''
+        with:
+          name: Chrome-panel-preview
+          path: dist/Chrome-panel.png
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         id: portable
         with:

@@ -313,6 +313,21 @@ pub(crate) async fn run_with_browser(
     let mut last_traffic = Instant::now();
     loop {
         let cmd = tokio::select! {c=rx.recv()=>Some(c.unwrap_or(Command::Shutdown)),_=ticker.tick()=>None};
+        let cmd = if let Some(Command::Native(request, response)) = cmd {
+            let (reply, changed, action) = {
+                let mut s = state.lock().unwrap();
+                let ready = paths.ready(s.config.settings.core);
+                native::dispatch(&mut s, request, ready)
+            };
+            if changed {
+                publish_rules(&state, &rules_tx);
+                save(&state, &dir);
+            }
+            let _ = response.send(reply);
+            action
+        } else {
+            cmd
+        };
         match cmd {
             Some(Command::Shutdown) => break,
             Some(connect @ (Command::Connect | Command::ConnectBrowser)) => {
@@ -440,14 +455,6 @@ pub(crate) async fn run_with_browser(
                 }
                 publish_rules(&state, &rules_tx);
                 save(&state, &dir);
-            }
-            Some(Command::Native(request, response)) => {
-                let (reply, changed) = native::apply(&mut state.lock().unwrap(), request);
-                if changed {
-                    publish_rules(&state, &rules_tx);
-                    save(&state, &dir);
-                }
-                let _ = response.send(reply);
             }
             Some(Command::Chrome) => {
                 let mut s = state.lock().unwrap();

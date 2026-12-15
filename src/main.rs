@@ -1,7 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 use std::sync::{Arc, Mutex};
 use vless_chrome_client::{config, failover, model::State, protocol, ui};
-fn start() -> anyhow::Result<()> {
+fn start(background: bool) -> anyhow::Result<()> {
     let dir = config::data_dir()?;
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -9,12 +9,16 @@ fn start() -> anyhow::Result<()> {
         .read(true)
         .write(true)
         .open(dir.join("instance.lock"))?;
-    fs2::FileExt::try_lock_exclusive(&lock)
-        .map_err(|_| anyhow::anyhow!("Другой экземпляр клиента уже запущен"))?;
+    if fs2::FileExt::try_lock_exclusive(&lock).is_err() {
+        #[cfg(windows)]
+        if !background && vless_chrome_client::native::windows::open_existing(&dir).is_ok() {
+            return Ok(());
+        }
+        anyhow::bail!("Другой экземпляр клиента уже запущен");
+    }
     let mut initial = State::new(config::load(&dir)?);
-    if initial.config.settings.main_chrome
-        && vless_chrome_client::chrome::refresh_main(&dir).is_err()
-    {
+    initial.background = background;
+    if !background && vless_chrome_client::chrome::refresh_main(&dir).is_err() {
         initial.event("Откройте настройки и повторите настройку Chrome");
     }
     let state = Arc::new(Mutex::new(initial));
@@ -49,17 +53,39 @@ fn start() -> anyhow::Result<()> {
         dir,
         protocol::executable()?,
     ));
+    let mut show = !background;
+    if background {
+        let started = std::time::Instant::now();
+        while !worker.is_finished() {
+            {
+                let mut s = state.lock().unwrap();
+                if s.show_window {
+                    s.background = false;
+                    show = true;
+                    break;
+                }
+                if s.background_idle(started) {
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
     let app_tx = tx.clone();
-    let result = eframe::run_native(
-        concat!("VLESS Chrome Client ", env!("CARGO_PKG_VERSION")),
-        eframe::NativeOptions {
-            viewport: eframe::egui::ViewportBuilder::default()
-                .with_inner_size([820.0, 628.0])
-                .with_min_inner_size([480.0, 440.0]),
-            ..Default::default()
-        },
-        Box::new(move |cc| Ok(Box::new(ui::App::new(cc, state, app_tx)))),
-    );
+    let result = if show {
+        eframe::run_native(
+            concat!("VLESS Chrome Client ", env!("CARGO_PKG_VERSION")),
+            eframe::NativeOptions {
+                viewport: eframe::egui::ViewportBuilder::default()
+                    .with_inner_size([820.0, 628.0])
+                    .with_min_inner_size([480.0, 440.0]),
+                ..Default::default()
+            },
+            Box::new(move |cc| Ok(Box::new(ui::App::new(cc, state, app_tx)))),
+        )
+    } else {
+        Ok(())
+    };
     rt.block_on(async {
         updater.abort();
         let _ = tx.send(failover::Command::Shutdown).await;
@@ -72,7 +98,13 @@ fn start() -> anyhow::Result<()> {
     result.map_err(|_| anyhow::anyhow!("Не удалось открыть графическое окно"))
 }
 fn main() {
-    if let Err(e) = start() {
+    let background = std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--background");
+    if let Err(e) = start(background) {
+        if background {
+            std::process::exit(1);
+        }
         #[cfg(windows)]
         {
             use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};

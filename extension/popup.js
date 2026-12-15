@@ -1,85 +1,319 @@
-const host = "com.radiovanya.vless_client";
-const byId = (id) => document.getElementById(id);
-const modeInput = byId("mode");
-const rulesInput = byId("rules");
+const $ = id => document.getElementById(id);
+const scopes = {
+  http: "Все сайты",
+  selected: "Только выбранные сайты",
+  except: "Кроме исключений",
+  off: "Прокси Chrome выключен"
+};
+const notes = {
+  http: "Все сайты идут через VPN. Для отдельных адресов выберите один из режимов со списком.",
+  selected: "Через VPN идут сайты из списка с пометкой VPN. Остальные сайты открываются напрямую.",
+  except: "Сайты с пометкой «Напрямую» обходят VPN. Остальные идут через VPN.",
+  off: "Chrome использует прежние настройки. Чтобы снова включить VPN, выберите режим сайтов."
+};
+let state;
+let browser;
+let tab = "home";
+let pending = 0;
+let actions = Promise.resolve();
+let refreshing;
+let lastList;
+let lastSources;
 let domain;
+let rules = [];
+let error = "";
 
-async function native(request) {
-  let reply;
-  try {
-    reply = await chrome.runtime.sendNativeMessage(host, request);
-  } catch {
-    throw new Error("Откройте клиент и проверьте регистрацию расширения.");
-  }
-  if (!reply || reply.error) throw new Error(reply?.error || "Нет ответа от клиента.");
-  return reply;
+function el(tag, style, text) {
+  const node = document.createElement(tag);
+  node.className = style;
+  if (text !== undefined) node.textContent = text;
+  return node;
 }
-
-function showStatus(reply) {
-  byId("status").textContent = reply.status;
-  const server = byId("server");
-  server.hidden = !reply.server;
-  server.textContent = [reply.server, reply.core].filter(Boolean).join(" · ");
-  rulesInput.value = JSON.stringify(reply.rules, null, 2);
+function button(title, onClick, style = "text") {
+  const node = el("button", style, title);
+  node.addEventListener("click", onClick);
+  return node;
 }
-
-async function checked(work) {
-  byId("message").textContent = "";
-  const controls = [modeInput, ...document.querySelectorAll("button")];
-  for (const control of controls) control.disabled = true;
-  try {
-    await work();
-  } catch (error) {
-    byId("message").textContent = error.message;
-  } finally {
-    for (const control of controls) control.disabled = false;
-  }
+function showMessage(text) {
+  $("message").textContent = text || "";
+  $("message").hidden = !text;
 }
-
-async function refresh(mode) {
-  const state = await chrome.runtime.sendMessage({command: "mode", mode});
-  if (state.mode) modeInput.value = state.mode;
-  byId("sync").textContent = state.problem || (state.active
-    ? "Прокси Chrome включён"
-    : "Прокси расширения выключен");
-
-  try {
-    showStatus(await native({command: "status"}));
-  } catch (error) {
-    byId("status").textContent = "Клиент недоступен.";
-    byId("server").hidden = true;
-    throw error;
-  }
+async function request(command, args) {
+  const answer = await chrome.runtime.sendMessage(command === "mode"
+    ? {command, ...args} : {command: "panel", request: {command, ...args}});
+  if (!answer || answer.error) throw new Error(answer?.error || "Нет ответа от клиента.");
+  browser = answer;
+  return answer.reply;
 }
-
-modeInput.addEventListener("change", () => checked(() => refresh(modeInput.value)));
-byId("refresh").addEventListener("click", () => checked(refresh));
-byId("add").addEventListener("click", () => checked(async () => {
-  showStatus(await native({command: "add_domain", domain}));
-}));
-byId("remove").addEventListener("click", () => checked(async () => {
-  showStatus(await native({command: "remove_domain", domain}));
-}));
-byId("save").addEventListener("click", () => checked(async () => {
-  let rules;
-  try {
-    rules = JSON.parse(rulesInput.value);
-  } catch {
-    throw new Error("Проверьте синтаксис списка JSON.");
-  }
-  if (!Array.isArray(rules)) throw new Error("Укажите массив правил JSON.");
-  showStatus(await native({command: "replace_rules", rules}));
-}));
-
-checked(async () => {
-  const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
-  if (tab?.url) {
-    const url = new URL(tab.url);
-    if (["http:", "https:"].includes(url.protocol)) {
-      domain = url.hostname;
-      byId("current").hidden = false;
-      byId("domain").textContent = domain;
+function act(work) {
+  // Serialize quick taps with the current poll so a late reply cannot revert a newer choice.
+  pending++;
+  actions = actions.then(async () => {
+    error = "";
+    try {
+      await refreshing;
+      await work();
+      await load();
+    } catch (e) {
+      error = e.message;
+      if (state) render();
+      showMessage(error);
+    } finally {
+      pending--;
     }
+  });
+  return actions;
+}
+function send(command, args) {
+  return act(() => request(command, args));
+}
+function load() {
+  refreshing = request("dashboard").then(reply => {
+    if (!reply.dashboard) throw new Error("Обновите клиент Windows.");
+    state = reply.dashboard;
+    if (tab === "offline") switchTab("home");
+    $("settings").disabled = false;
+    document.querySelector("nav").inert = false;
+    render();
+  }).catch(() => {
+    state = undefined;
+    switchTab("offline");
+    showMessage("");
+  });
+  return refreshing;
+}
+
+function switchTab(name) {
+  tab = name;
+  document.querySelectorAll("main section").forEach(section => {
+    section.hidden = section.id !== name;
+  });
+  document.querySelectorAll("nav button").forEach(node => {
+    if (node.dataset.tab === name) node.setAttribute("aria-current", "page");
+    else node.removeAttribute("aria-current");
+  });
+  $("settings").setAttribute("aria-pressed", name === "preferences");
+  $("settings").disabled = name === "offline";
+  document.querySelector("nav").hidden = name === "offline";
+  error = "";
+  showMessage("");
+  if (name === "sites") {
+    $("sites").inert = true;
+    act(async () => {
+      try { showRules(await request("status")); }
+      finally { $("sites").inert = false; }
+    });
   }
-  await refresh();
+  if (name === "subs") $("link").focus();
+  else $("link").value = "";
+}
+
+function rate(value) {
+  let index = 0;
+  while (value >= 1024 && index < 3) {
+    value /= 1024;
+    index++;
+  }
+  return value.toLocaleString("ru", {maximumFractionDigits: index && value < 100 ? 1 : 0})
+    + " " + ["Б", "КБ", "МБ", "ГБ"][index] + "/с";
+}
+function profileName(name) {
+  // Render regional indicators as country codes even without a flag font on Windows.
+  const parts = name.trim().match(/^([\u{1F1E6}-\u{1F1FF}]{2}|[A-Z]{2}(?=\s))\s*(.+)$/u);
+  if (!parts) return ["", name];
+  const code = [...parts[1]].map(c => c.length === 1 ? c : String.fromCharCode(c.codePointAt(0) - 0x1f1e6 + 65));
+  return [code.join(""), parts[2]];
+}
+function drawServers(locked) {
+  const {mode, servers, primary, current} = state;
+  const query = $("search").value.trim().toLowerCase();
+  const key = JSON.stringify([servers, query, mode, primary, current, state.desired, locked]);
+  if (key === lastList) return;
+  lastList = key;
+  const auto = mode !== "Manual";
+  $("consent").hidden = !auto || !servers.length;
+  const total = servers.filter(s => s.auto).length;
+  $("consent").querySelector("span").textContent = mode === "Backup"
+    ? "Отметьте резерв и выберите основной" : "Для автовыбора · " + total + " из " + servers.length;
+  $("bulk").textContent = total === servers.length ? "Снять все" : "Выбрать все";
+  $("bulk").disabled = locked || (state.desired && total === servers.length);
+  const items = [];
+  for (const s of servers) {
+    const [code, name] = profileName(s.name);
+    if (query && !(code + " " + name).toLowerCase().includes(query)) continue;
+    const chosen = (mode === "Automatic" ? current : primary) === s.id;
+    const row = el("div", "server" + (chosen ? " chosen" : ""));
+    const toggle = () => send("set_auto", {id: s.id, enabled: !s.auto});
+    if (auto) {
+      const check = el("input", "");
+      check.type = "checkbox";
+      check.checked = s.auto;
+      check.disabled = locked;
+      check.setAttribute("aria-label", "Автовыбор · " + s.name);
+      check.addEventListener("change", () => { check.checked = s.auto; toggle(); });
+      row.append(check);
+    }
+    const select = button("", mode === "Automatic" ? toggle : () => send("select", {id: s.id}), "grow");
+    select.disabled = locked || (mode === "Backup" && !s.auto);
+    select.title = s.name;
+    select.dataset.id = s.id;
+    select.setAttribute("aria-pressed", mode === "Automatic" ? s.auto : chosen);
+    if (code) select.append(el("span", "badge", code));
+    select.append(el("span", "cut grow", name));
+    const delay = s.checking ? "…" : s.ms != null ? s.ms + " мс" : s.failed ? "Сбой" : "—";
+    select.append(el("span", "delay" + (s.checking ? "" : s.failed ? " failed" : s.ms != null ? " measured" : ""), delay));
+    row.append(select);
+    items.push(row);
+  }
+  const list = $("servers");
+  const focus = list.contains(document.activeElement) && document.activeElement.dataset.id;
+  const scroll = list.scrollTop;
+  list.replaceChildren(...items);
+  list.hidden = items.length === 0;
+  list.scrollTop = scroll;
+  if (focus) list.querySelector('[data-id="' + CSS.escape(focus) + '"]')?.focus({preventScroll: true});
+  $("empty").hidden = items.length > 0;
+  $("empty").querySelector("p").textContent = servers.length ? "Серверы не найдены" : "Добавьте подписку или ссылку VLESS";
+  $("empty").querySelector("button").hidden = !!servers.length;
+}
+
+function render() {
+  const {mode, desired, main, ready, connected, servers, current, primary, checking} = state;
+  const locked = desired && !main;
+  const enabled = desired && main && browser.mode !== "off";
+  const online = enabled && connected && browser.active && !browser.problem;
+  const selected = servers.find(s => s.id === (current || (mode !== "Automatic" && primary)));
+  const title = selected ? profileName(selected.name).filter(Boolean).join("  ") :
+    !servers.length ? "Добавить сервер" : mode === "Automatic" ? "Автовыбор" : "Выберите сервер";
+  const status = locked ? "Открыто отдельное окно" : online ? "Подключено" :
+    !enabled ? "Отключено" : browser.problem ? "Прокси недоступен" :
+    selected?.failed || (mode !== "Manual" && !selected && servers.some(s => s.auto) && servers.filter(s => s.auto).every(s => s.failed))
+      ? "Нет ответа от сервера" : "Подключение…";
+  $("hero").dataset.state = online ? "on" : enabled ? "wait" : "off";
+  $("status").textContent = status;
+  $("server").textContent = title;
+  $("server").title = title;
+  $("scope").textContent = locked ? "Отключите его в клиенте" : scopes[browser.mode];
+  const action = enabled ? "Отключить" : servers.length ? "Подключить" : "Добавить сервер";
+  $("power").disabled = locked || (!enabled && !ready && !!servers.length);
+  $("power").title = action;
+  $("power").setAttribute("aria-label", action);
+  $("ping").textContent = (selected?.ms ?? "—") + " мс";
+  $("down").textContent = rate(enabled ? state.download : 0);
+  $("up").textContent = rate(enabled ? state.upload : 0);
+  document.querySelectorAll("[data-mode]").forEach(node => {
+    node.disabled = locked;
+    node.setAttribute("aria-pressed", node.dataset.mode === mode);
+  });
+  $("check").disabled = checking || !ready || !servers.length;
+  $("check").querySelector("span").textContent = checking ? "Проверка…" : "Проверить";
+  if (document.activeElement !== $("mode") || !pending) $("mode").value = browser.mode;
+  $("autostart").checked = browser.autostart;
+  $("explain").textContent = notes[browser.mode];
+  $("add").textContent = browser.mode === "except" ? "В исключения" : "Добавить в VPN";
+  $("version").textContent = "Версия " + state.version + (state.background ? " · В фоне" : " · Окно открыто");
+  $("show").hidden = !state.background;
+  showMessage(error || browser.problem || (!ready && "Проверьте порты и сетевые ядра в клиенте Windows."));
+  drawServers(locked);
+  drawSources();
+}
+
+function drawSources() {
+  const {subscriptions, importing, notice} = state;
+  $("notice").textContent = importing ? "Загрузка серверов…" : notice || "";
+  $("send").disabled = importing;
+  $("refresh").disabled = importing || !subscriptions.length;
+  const key = JSON.stringify([subscriptions, importing]);
+  if (key === lastSources) return;
+  lastSources = key;
+  $("sources").replaceChildren(...subscriptions.map((source, i) => {
+    const row = el("div", "row card");
+    const info = el("div", "grow");
+    const name = source.name === "Подписка" && subscriptions.length > 1 ? "Подписка " + (i + 1) : source.name;
+    const when = source.updated ? new Date(source.updated * 1000).toLocaleString("ru", {
+      day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"
+    }) : "Пока нет обновлений";
+    info.append(el("div", "cut", name), el("div", "sub", when));
+    const refresh = button("Обновить", () => send("refresh", {id: source.id}));
+    refresh.disabled = importing;
+    row.append(info, refresh);
+    return row;
+  }));
+  if (!subscriptions.length) $("sources").append(el("p", "sub", "Здесь появятся добавленные подписки."));
+}
+
+function showRules(reply) {
+  rules = reply.rules;
+  $("rules").value = JSON.stringify(rules, null, 2);
+  $("remove").disabled = !rules.some(r => r.matching === "Exact" && r.domain === domain);
+  const actions = {Vpn: "VPN", Block: "Блокировка", Direct: "Напрямую"};
+  $("domains").replaceChildren(...rules.map((r, i) => {
+    const row = el("div", "row");
+    const label = (r.matching === "Wildcard" ? "*." : "") + r.domain;
+    const remove = button("×", () => replaceRules(rules.filter((_, n) => n !== i)));
+    remove.setAttribute("aria-label", "Удалить " + label);
+    row.append(el("span", "cut grow", label), el("span", "sub", r.enabled ? actions[r.action] : "Отключено"), remove);
+    return row;
+  }));
+  if (!rules.length) $("domains").append(el("p", "sub", "Откройте панель на нужном сайте, чтобы добавить правило."));
+}
+function replaceRules(next) {
+  return act(async () => showRules(await request("replace_rules", {rules: next})));
+}
+
+document.querySelectorAll("[data-tab]").forEach(node => {
+  node.onclick = () => switchTab(node.dataset.tab);
 });
+document.querySelectorAll("[data-mode]").forEach(node => {
+  node.onclick = () => send("set_mode", {mode: node.dataset.mode});
+});
+$("settings").onclick = () => switchTab(tab === "preferences" ? "home" : "preferences");
+$("show").onclick = () => send("show_client");
+$("autostart").onchange = () => send("mode", {autostart: $("autostart").checked});
+$("retry").onclick = () => act(() => {});
+$("power").onclick = () => {
+  if (state.desired && browser.mode !== "off") return send("disconnect");
+  if (!state.servers.length) return switchTab("subs");
+  send("connect");
+};
+$("search").oninput = () => { if (state) drawServers(state.desired && !state.main); };
+$("bulk").onclick = () => send("set_auto", {id: null, enabled: !state.servers.every(s => s.auto)});
+$("check").onclick = () => send("check_all");
+$("import").onsubmit = event => {
+  event.preventDefault();
+  const text = $("link").value.trim();
+  if (!text) return;
+  $("link").value = "";
+  send("import", {text});
+};
+$("refresh").onclick = () => send("refresh", {id: null});
+$("mode").onchange = () => send("mode", {mode: $("mode").value});
+$("add").onclick = () => {
+  if (browser.mode !== "except") return act(async () => showRules(await request("add_domain", {domain})));
+  replaceRules([{domain, action: "Direct", matching: "Exact", enabled: true},
+    ...rules.filter(r => r.domain !== domain || r.matching !== "Exact")]);
+};
+$("remove").onclick = () => act(async () => showRules(await request("remove_domain", {domain})));
+$("save").onclick = () => {
+  try {
+    const next = JSON.parse($("rules").value);
+    if (!Array.isArray(next)) throw new Error();
+    replaceRules(next);
+  } catch {
+    showMessage("Проверьте список правил JSON.");
+  }
+};
+
+$("settings").disabled = true;
+document.querySelector("nav").inert = true;
+chrome.tabs.query({active: true, currentWindow: true}).then(([active]) => {
+  if (!active?.url || !/^https?:\/\//.test(active.url)) return;
+  domain = new URL(active.url).hostname.replace(/^\[|\]$/g, "");
+  $("current").hidden = false;
+  $("domain").textContent = domain;
+});
+async function tick() {
+  if (!pending && tab !== "offline") await load();
+  setTimeout(tick, 1000);
+}
+tick();

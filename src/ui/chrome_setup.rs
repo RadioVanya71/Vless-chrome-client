@@ -67,7 +67,7 @@ impl Setup {
                     );
                     muted(
                         ui,
-                        "Управляйте VPN кнопками «Подключить» и «Отключить» в приложении.",
+                        "Откройте расширение VLESS в Chrome. Подключиться можно прямо в браузере.",
                     );
                     ui.horizontal_wrapped(|ui| {
                         go_home = ui.add(action(ui, "К подключению")).clicked();

@@ -1,4 +1,4 @@
-// Only the service worker edits Chrome settings. The popup selects a mode.
+// Only the service worker edits Chrome settings and owns the native port.
 // Keeping one native port open avoids launching a new process on every poll.
 const host = "com.radiovanya.vless_client";
 const scope = "regular_only";
@@ -9,7 +9,6 @@ let port;
 let latest;
 let active = null;
 let problem = "";
-let inFlight = false;
 let timer;
 let queue = Promise.resolve();
 
@@ -84,10 +83,27 @@ function update() {
   return queue;
 }
 
+const panelActions = new Set([
+  "dashboard", "connect", "disconnect", "show_client", "select", "set_mode",
+  "set_auto", "check_all", "refresh", "import", "status", "add_domain",
+  "remove_domain", "replace_rules"
+]);
+const unavailable = "Запустите новую версию клиента Windows и выберите «Настройки → Настроить Chrome».";
+// The host reads and responds to messages in order. A dashboard or action
+// acknowledgement must never be treated as an instruction to clear the proxy.
+const pending = [];
+function native(request) {
+  return new Promise((resolve, reject) => {
+    connect();
+    port.postMessage(request);
+    pending.push({command: request.command, resolve, reject});
+  });
+}
+function sync() {
+  return native({command: "sync", applied_port: active || null});
+}
 function poll() {
-  if (!port || inFlight) return;
-  inFlight = true;
-  port.postMessage({command: "sync", applied_port: active || null});
+  if (port) sync().catch(() => {});
 }
 
 function connect() {
@@ -96,9 +112,13 @@ function connect() {
   port = connection;
   connection.onMessage.addListener(reply => {
     if (port !== connection) return;
-    inFlight = false;
+    const item = pending.shift();
+    if (item && item.command !== "sync") {
+      item.resolve(reply);
+      return;
+    }
     latest = reply;
-    update();
+    update().then(() => item?.resolve(reply));
     clearTimeout(timer);
     timer = setTimeout(poll, 1000);
   });
@@ -107,7 +127,7 @@ function connect() {
     if (port !== connection) return;
     port = null;
     latest = null;
-    inFlight = false;
+    for (const item of pending.splice(0)) item.reject(new Error(unavailable));
     clearTimeout(timer);
     update();
     chrome.alarms.create("reconnect", {delayInMinutes: 1});
@@ -115,23 +135,54 @@ function connect() {
   poll();
 }
 
-chrome.alarms.onAlarm.addListener(alarm => {
-  if (alarm.name === "reconnect") connect();
-});
-chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (sender.id !== chrome.runtime.id || message.command !== "mode") return;
-  (async () => {
+async function handle(message) {
+  let reply = {};
+  if (message.command === "mode") {
     if (message.mode !== undefined) {
       if (!modes.has(message.mode)) throw new Error("Неизвестный режим.");
       await chrome.storage.local.set({mode: message.mode});
     }
+    if (typeof message.autostart === "boolean") {
+      await chrome.storage.local.set({autostart: message.autostart});
+    }
     connect();
     await update();
-    const {mode = "http"} = await chrome.storage.local.get("mode");
-    respond({mode, active: !!active, problem});
-  })().catch(error => respond({problem: error.message}));
+  } else {
+    const {request} = message;
+    if (!panelActions.has(request?.command)) throw new Error("Неизвестная команда.");
+    reply = await native(request);
+    if (reply.error) throw new Error(reply.error);
+    if (request.command === "connect") {
+      const {mode} = await chrome.storage.local.get("mode");
+      if (mode === "off") await chrome.storage.local.set({mode: "http"});
+    }
+    if (["connect", "disconnect"].includes(request.command)) await sync();
+  }
+  const {mode = "http", autostart = false} = await chrome.storage.local.get(["mode", "autostart"]);
+  return {reply, mode, autostart, active: !!active, problem};
+}
+
+chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name === "reconnect") connect();
+});
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL("popup.html") ||
+      !["mode", "panel"].includes(message?.command)) return;
+  handle(message).then(respond).catch(error => respond({error: error.message || unavailable}));
   return true;
 });
 chrome.runtime.onInstalled.addListener(connect);
-chrome.runtime.onStartup.addListener(connect);
+chrome.runtime.onStartup.addListener(async () => {
+  connect();
+  const {mode, autostart} = await chrome.storage.local.get(["mode", "autostart"]);
+  if (autostart !== true || mode === "off") return;
+  try {
+    const {dashboard} = await native({command: "dashboard"});
+    if (dashboard?.ready && dashboard.main && !dashboard.desired) {
+      await handle({command: "panel", request: {command: "connect"}});
+    }
+  } catch {
+    // Don't retry failed connections without a user action.
+  }
+});
 connect();

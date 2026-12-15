@@ -9,32 +9,111 @@
 </head>
 <body>
   <header>
+    <svg class="logo" viewBox="0 0 28 26" aria-hidden="true"><path fill="#79a7ff" d="M1 3h7l6 11L20 3h7L14 25Z"/><path fill="#7ae5d0" d="M1 3h7l6 11-3.5 5.7Z"/></svg>
     <h1>VLESS</h1>
-    <button id="refresh" type="button">Обновить</button>
+    <button class="icon" id="settings" title="Настройки" aria-label="Настройки">
+      <svg viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>
+    </button>
   </header>
-  <p id="status" role="status">Связь с клиентом…</p>
-  <p id="server" hidden></p>
-  <p id="sync"></p>
-  <label for="mode">При подключении в приложении</label>
-  <select id="mode">
-    <option value="off">Не использовать прокси</option>
-    <option value="http">Все сайты</option>
-    <option value="selected">Только выбранные сайты</option>
-    <option value="except">Все сайты, кроме исключений</option>
-  </select>
-  <p id="message" aria-live="polite"></p>
-  <section id="current" hidden>
-    <strong id="domain"></strong>
-    <div class="buttons">
-      <button id="add" type="button">Добавить в VPN</button>
-      <button id="remove" type="button">Убрать правило</button>
-    </div>
-  </section>
-  <details>
-    <summary>Правила сайтов</summary>
-    <label for="rules">Список JSON в порядке приоритета</label>
-    <textarea id="rules" rows="8" spellcheck="false"></textarea>
-    <button id="save" type="button">Применить правила</button>
-  </details>
+  <div id="message" role="alert" hidden></div>
+  <main>
+    <section id="home">
+      <div id="hero">
+        <div class="row">
+          <div class="grow">
+            <div id="status" role="status">Запуск клиента…</div>
+            <h2 id="server" class="cut">Один момент</h2>
+            <div id="scope" class="sub"></div>
+          </div>
+          <button id="power" disabled title="Подключить" aria-label="Подключить">
+            <svg viewBox="0 0 24 24"><path d="M12 2v10M6.5 4.9a9 9 0 1 0 11 0"/></svg>
+          </button>
+        </div>
+        <div class="metrics">
+          <span title="Задержка через VPN"><svg viewBox="0 0 24 24"><path d="M2 12h5l4-9 4 18 3-9h4"/></svg><b id="ping">— мс</b></span>
+          <span title="Приём"><svg viewBox="0 0 24 24"><path d="M12 3v17m-7-7 7 7 7-7"/></svg><b id="down">0 Б/с</b></span>
+          <span title="Отдача"><svg viewBox="0 0 24 24"><path d="M12 21V4m-7 7 7-7 7 7"/></svg><b id="up">0 Б/с</b></span>
+        </div>
+      </div>
+      <div class="segment" role="group" aria-label="Режим подключения">
+        <button data-mode="Manual">Вручную</button>
+        <button data-mode="Automatic">Авто</button>
+        <button data-mode="Backup">Резерв</button>
+      </div>
+      <div class="row tools">
+        <label class="search grow">
+          <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+          <input type="search" id="search" placeholder="Найти сервер" aria-label="Найти сервер">
+        </label>
+        <button id="check" title="Проверить все видимые серверы">
+          <svg viewBox="0 0 24 24"><path d="M3 20v-3m6 3v-8m6 8V7m6 13V3"/></svg><span>Проверить</span>
+        </button>
+      </div>
+      <div class="row" id="consent" hidden><span class="sub grow"></span><button id="bulk" class="text"></button></div>
+      <div id="servers" class="scroll"></div>
+      <div id="empty" hidden><p></p><button class="primary" data-tab="subs">Добавить подписку</button></div>
+    </section>
+    <section id="subs" class="page scroll" hidden>
+      <h2>Подписки</h2>
+      <form id="import">
+        <label for="link">Ссылка на подписку или сервер</label>
+        <div class="row">
+          <input class="grow" id="link" type="password" maxlength="65536" placeholder="https:// или vless://" autocomplete="off" required>
+          <button class="primary" id="send">Добавить</button>
+        </div>
+      </form>
+      <p class="sub">Ссылки хранятся в клиенте на этом компьютере.</p>
+      <p id="notice" role="status"></p>
+      <div class="row heading"><h3 class="grow">Мои подписки</h3><button class="text" id="refresh">Обновить все</button></div>
+      <div id="sources"></div>
+      <button class="wide" data-tab="home">К серверам</button>
+    </section>
+    <section id="sites" class="page scroll" hidden>
+      <h2>Сайты</h2>
+      <label for="mode">Направлять через VPN</label>
+      <select id="mode">
+        <option value="http">Все сайты</option>
+        <option value="selected">Только выбранные сайты</option>
+        <option value="except">Все сайты, кроме исключений</option>
+        <option value="off">Выключить прокси Chrome</option>
+      </select>
+      <p class="sub" id="explain"></p>
+      <div id="current" class="card" hidden>
+        <div class="sub">Текущий сайт</div>
+        <strong id="domain" class="cut"></strong>
+        <div class="row"><button id="add">Добавить в VPN</button><button id="remove">Убрать правило</button></div>
+      </div>
+      <h3>Правила</h3>
+      <div id="domains"></div>
+      <details>
+        <summary>Редактировать правила JSON</summary>
+        <textarea id="rules" aria-label="Правила JSON" rows="8" spellcheck="false"></textarea>
+        <button id="save">Сохранить</button>
+      </details>
+    </section>
+    <section id="preferences" class="page scroll" hidden>
+      <h2>Настройки</h2>
+      <label class="row toggle"><input id="autostart" type="checkbox">Подключаться при запуске Chrome</label>
+      <p class="sub">Используется выбранный режим и последний список серверов. Если прокси Chrome выключен, автоподключение пропускается.</p>
+      <h3>Клиент Windows</h3>
+      <div class="card">
+        <div id="version"></div>
+        <p class="sub">Клиент запускается в фоне при открытии панели. Системный прокси Windows не меняется.</p>
+        <button id="show">Открыть приложение</button>
+      </div>
+      <p class="sub">При отключении VPN или потере связи с клиентом Chrome возвращается к прежним настройкам. Трафик может идти напрямую.</p>
+    </section>
+    <section id="offline" class="page" hidden>
+      <h2>Нет связи с клиентом</h2>
+      <p>Откройте VLESS Chrome Client для Windows версии 0.2.18 или новее. В настройках нажмите «Настроить Chrome».</p>
+      <p class="sub">После обновления клиента перезагрузите расширение на странице chrome://extensions.</p>
+      <button class="primary" id="retry">Повторить</button>
+    </section>
+  </main>
+  <nav aria-label="Разделы">
+    <button data-tab="home" aria-current="page"><svg viewBox="0 0 24 24"><path d="M12 2 3.5 5v6c0 5 4 9 8.5 11 4.5-2 8.5-6 8.5-11V5Z"/><path d="m8.5 12 2.5 2.5 5-5"/></svg>VPN</button>
+    <button data-tab="subs"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.2M7 17.5h.2"/></svg>Подписки</button>
+    <button data-tab="sites"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M2.5 12h19"/></svg>Сайты</button>
+  </nav>
 </body>
 </html>

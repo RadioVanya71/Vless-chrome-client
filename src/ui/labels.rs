@@ -191,7 +191,7 @@ pub(super) fn english(text: &str) -> &str {
         "Скопировать отчёт по этому серверу" => "Copy redacted report for this server",
         "Основной Chrome" => "Regular Chrome profile",
         "Готово. Расширение на связи." => "Ready. Extension connected.",
-        "Управляйте VPN кнопками «Подключить» и «Отключить» в приложении." => "Use Connect and Disconnect in the app to control the VPN.",
+        "Откройте расширение VLESS в Chrome. Подключиться можно прямо в браузере." => "Open the VLESS extension in Chrome to connect directly from your browser.",
         "К подключению" => "Go to Connection",
         "Вернуть отдельное окно" => "Use a separate window",
         "Расширение уже установлено. Сейчас VPN открывается в отдельном окне." => "The extension is installed. VPN currently opens in a separate window.",

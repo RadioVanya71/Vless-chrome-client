@@ -29,7 +29,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         super().handle()
 
     def do_GET(self):
-        if self.path == '/provider':
+        if self.path == '/panel-subscription' and hasattr(self.server, 'panel_subscription'):
+            body = self.server.panel_subscription
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/plain; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == '/provider':
             if 'Prefer ClashMeta Format' not in self.headers.get('User-Agent', ''):
                 self.send_error(406)
                 return
@@ -207,6 +214,16 @@ def main(qq_peer=None, trust_windows_ca=False):
                        VLESS_TEST_URI='vless://'+first+base,
                        VLESS_TEST_VISION_URI='vless://'+vision+base+'&flow=xtls-rprx-vision',
                        VLESS_TEST_UNTRUSTED_URI=f'vless://{first}@127.0.0.1:{untrusted_port}?type=tcp&security=tls&sni=localhost')
+            if '--chrome-panel' in sys.argv:
+                profiles = [env['VLESS_TEST_URI'] + '#DE Германия',
+                            env['VLESS_TEST_VISION_URI'] + '#NL Нидерланды',
+                            env['VLESS_TEST_URI'].replace('fp=chrome', 'fp=firefox') + '#FR Франция',
+                            env['VLESS_TEST_VISION_URI'].replace('fp=chrome', 'fp=firefox') + '#GB Великобритания']
+                web.panel_subscription = '\n'.join(profiles).encode()
+                with trust_test_ca(peer_ca):
+                    subprocess.run([sys.executable, 'tests/chrome-panel.py'], cwd=root,
+                                   env=env, check=True, timeout=220)
+                return
             if qq_peer is not None:
                 subprocess.run(['cargo', 'test', '--locked', '--test', 'e2e', 'reality_and_vision_through_gateway',
                                 '--', '--ignored', '--exact'], cwd=root, env=env, check=True)

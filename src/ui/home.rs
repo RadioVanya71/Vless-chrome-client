@@ -1,17 +1,5 @@
 use super::*;
 
-pub(super) fn can_connect(s: &State) -> bool {
-    let primary = s
-        .config
-        .visible_servers()
-        .find(|v| Some(v.id) == s.config.primary);
-    match s.config.mode {
-        Mode::Manual => primary.is_some(),
-        Mode::Automatic => s.config.visible_servers().any(|v| v.auto),
-        Mode::Backup => primary.is_some_and(|v| v.auto),
-    }
-}
-
 pub(super) fn connect_command(settings: &Settings) -> Command {
     if settings.main_chrome {
         Command::Connect
@@ -141,7 +129,7 @@ fn actions(ui: &mut egui::Ui, s: &State, cmds: &mut Vec<Command>, connected: boo
     } else {
         if ui
             .add_enabled(
-                s.proxy_ready && can_connect(s),
+                s.proxy_ready && s.config.can_connect(),
                 action(ui, "Подключить").min_size(egui::vec2(width, 40.)),
             )
             .clicked()
@@ -352,7 +340,7 @@ pub(super) fn show(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) ->
                 cmds.push(Command::Save);
             }
         });
-        if s.config.mode == Mode::Backup && !can_connect(s) {
+        if s.config.mode == Mode::Backup && !s.config.can_connect() {
             muted(ui, "Отметьте основной сервер в столбце «Авто».");
         }
     }

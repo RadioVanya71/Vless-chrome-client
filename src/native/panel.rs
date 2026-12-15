@@ -1,0 +1,446 @@
+// Browser-facing view of the current session. Never serialize Config, server
+// credentials, subscription URLs or raw network errors to the extension.
+use super::{Reply, Request};
+use crate::{
+    failover::Command,
+    model::{ImportFeedback, Mode, State},
+};
+use serde::Serialize;
+use uuid::Uuid;
+
+#[derive(Serialize)]
+pub(super) struct Dashboard {
+    version: &'static str,
+    desired: bool,
+    main: bool,
+    background: bool,
+    ready: bool,
+    connected: bool,
+    current: Option<Uuid>,
+    primary: Option<Uuid>,
+    mode: Mode,
+    download: f64,
+    upload: f64,
+    checking: bool,
+    importing: bool,
+    notice: Option<String>,
+    servers: Vec<Profile>,
+    subscriptions: Vec<Source>,
+}
+
+#[derive(Serialize)]
+struct Profile {
+    id: Uuid,
+    name: String,
+    auto: bool,
+    ms: Option<u32>,
+    failed: bool,
+    checking: bool,
+}
+
+#[derive(Serialize)]
+struct Source {
+    id: Uuid,
+    name: String,
+    updated: u64,
+}
+
+fn label(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(100)
+        .collect()
+}
+
+fn snapshot(s: &State, ready: bool) -> Dashboard {
+    let servers = s
+        .config
+        .visible_servers()
+        .map(|p| {
+            let quality = s.quality.get(&p.id);
+            Profile {
+                id: p.id,
+                name: label(p.label()),
+                auto: p.auto,
+                ms: quality.and_then(|q| q.current_ms).map(|v| v.round() as u32),
+                failed: quality.is_some_and(|q| q.last_check.is_some() && q.current_ms.is_none()),
+                checking: s.pending_checks.contains(&p.id),
+            }
+        })
+        .collect();
+    let subscriptions = s
+        .config
+        .subscriptions
+        .iter()
+        .map(|sub| Source {
+            id: sub.id,
+            name: label(&sub.name),
+            updated: sub.last_success,
+        })
+        .collect();
+    let notice = if s.importing {
+        None
+    } else if let Some(result) = &s.refresh_feedback {
+        Some(if result.errors.is_empty() {
+            format!(
+                "Обновлено подписок — {}. Серверов — {}.",
+                result.updated, result.profiles
+            )
+        } else {
+            format!(
+                "Не удалось обновить подписок — {}. Подробности в клиенте.",
+                result.errors.len()
+            )
+        })
+    } else {
+        s.import_feedback.as_ref().map(|result| match result {
+            ImportFeedback::Success { count, .. } => format!("Загружено серверов — {count}."),
+            ImportFeedback::Failure(_) => "Не удалось импортировать. Проверьте ссылку.".into(),
+        })
+    };
+    Dashboard {
+        version: env!("CARGO_PKG_VERSION"),
+        desired: s.desired,
+        main: s.config.settings.main_chrome,
+        background: s.background,
+        ready: s.proxy_ready && ready,
+        connected: s.desired
+            && s.current
+                .and_then(|id| s.quality.get(&id))
+                .is_some_and(|q| q.current_ms.is_some()),
+        current: s.current,
+        primary: s.config.primary,
+        mode: s.config.mode,
+        download: s.traffic.vpn.download,
+        upload: s.traffic.vpn.upload,
+        checking: s.probing,
+        importing: s.importing,
+        notice,
+        servers,
+        subscriptions,
+    }
+}
+
+// Convert extension actions to the very same foreground worker commands.
+// Validation and mutation happen together under the worker's state lock.
+pub(crate) fn dispatch(
+    s: &mut State,
+    request: Request,
+    ready: bool,
+) -> (Reply, bool, Option<Command>) {
+    let reject = |message: &str| (Reply::error(message), false, None);
+    if !matches!(request, Request::Sync { .. } | Request::Status {}) {
+        s.panel_seen = Some(std::time::Instant::now());
+    }
+    let mut save = false;
+    let action = match request {
+        Request::Dashboard {} => {
+            let mut reply = Reply::ack();
+            reply.dashboard = Some(Box::new(snapshot(s, ready)));
+            return (reply, false, None);
+        }
+        Request::ShowClient {} => {
+            if !s.background {
+                return reject("Окно клиента уже открыто.");
+            }
+            s.show_window = true;
+            None
+        }
+        Request::Import { text } => {
+            if s.importing {
+                return reject("Дождитесь обновления подписок.");
+            }
+            let input = text.trim();
+            if input.len() > 65536
+                || !(input.starts_with("https://") || input.starts_with("vless://"))
+            {
+                return reject("Вставьте HTTPS-ссылку на подписку или ссылку VLESS.");
+            }
+            s.refresh_feedback = None;
+            Some(Command::Import(text))
+        }
+        Request::Refresh { id } => {
+            if s.importing {
+                return reject("Дождитесь обновления подписок.");
+            }
+            if !s
+                .config
+                .subscriptions
+                .iter()
+                .any(|sub| id.is_none_or(|id| sub.id == id))
+            {
+                return reject("Подписка не найдена.");
+            }
+            s.import_feedback = None;
+            Some(Command::UpdateSubscriptions(id))
+        }
+        Request::CheckAll {} => {
+            if !ready {
+                return reject("Проверьте сетевые ядра в папке клиента.");
+            }
+            if s.probing {
+                return reject("Проверка уже идёт.");
+            }
+            Some(Command::CheckAll)
+        }
+        Request::Connect {}
+        | Request::Disconnect {}
+        | Request::Select { .. }
+        | Request::SetMode { .. }
+        | Request::SetAuto { .. }
+            if s.desired && !s.config.settings.main_chrome =>
+        {
+            return reject("Подключено отдельное окно. Сначала отключите его в клиенте.");
+        }
+        Request::Connect {} => {
+            if !ready || !s.proxy_ready {
+                return reject("Проверьте порты и сетевые ядра в клиенте.");
+            }
+            if !s.config.can_connect() {
+                return reject("Выберите сервер или отметьте серверы для авто.");
+            }
+            if s.desired {
+                return (Reply::ack(), false, None);
+            }
+            save = !s.config.settings.main_chrome;
+            s.config.settings.main_chrome = true;
+            Some(Command::Connect)
+        }
+        Request::Disconnect {} => Some(Command::Disconnect),
+        Request::SetMode { mode } => {
+            if s.desired && !s.config.can_connect_in(mode) {
+                return reject("Сначала отключитесь и выберите серверы для этого режима.");
+            }
+            save = mode != s.config.mode;
+            s.config.mode = mode;
+            None
+        }
+        Request::Select { id } => {
+            if !s.config.visible_servers().any(|p| p.id == id) {
+                return reject("Сервер не найден.");
+            }
+            if s.config.mode == Mode::Automatic {
+                return reject("В режиме «Авто» отметьте нужные серверы.");
+            }
+            if s.config.mode == Mode::Backup
+                && !s.config.visible_servers().any(|p| p.id == id && p.auto)
+            {
+                return reject("Сначала отметьте сервер для автовыбора.");
+            }
+            save = s.config.primary != Some(id);
+            s.config.primary = Some(id);
+            None
+        }
+        Request::SetAuto { id, enabled } => {
+            if id.is_some_and(|id| !s.config.visible_servers().any(|p| p.id == id)) {
+                return reject("Сервер не найден.");
+            }
+            if s.desired && !enabled && s.config.mode != Mode::Manual {
+                let other =
+                    id.is_some_and(|id| s.config.visible_servers().any(|p| p.auto && p.id != id));
+                if !other || (s.config.mode == Mode::Backup && s.config.primary == id) {
+                    return reject("Оставьте хотя бы один подходящий сервер или отключите VPN.");
+                }
+            }
+            for p in &mut s.config.servers {
+                if s.config.settings.shows(p) && id.is_none_or(|id| p.id == id) {
+                    save |= p.auto != enabled;
+                    p.auto = enabled;
+                }
+            }
+            None
+        }
+        other => {
+            let (reply, changed) = super::apply(s, other);
+            return (reply, changed, None);
+        }
+    };
+    (Reply::ack(), save, action)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        model::{Config, Subscription},
+        subscription,
+    };
+    use std::time::{Duration, Instant};
+
+    fn session() -> State {
+        let link =
+            "vless://11111111-2222-4333-8444-555555555555@private.example?security=tls#Visible";
+        let mut config = Config::default();
+        let mut visible = subscription::parse_link(link).unwrap();
+        visible.public_key = "private-key-fixture".into();
+        config.primary = Some(visible.id);
+        config.servers.push(visible);
+        config
+            .servers
+            .push(subscription::parse_link(&link.replace("Visible", "LTE")).unwrap());
+        config.settings.hide_lte = true;
+        config.subscriptions.push(Subscription {
+            id: Uuid::new_v4(),
+            name: "Source".into(),
+            url: "https://provider.test/secret".into(),
+            last_attempt: 1,
+            last_success: 1,
+        });
+        let mut s = State::new(config);
+        s.proxy_ready = true;
+        s
+    }
+
+    #[test]
+    fn dashboard_exposes_only_visible_labels_and_measurements() {
+        let mut s = session();
+        let id = s.config.primary.unwrap();
+        s.quality.entry(id).or_default().current_ms = Some(72.5);
+        s.current = Some(id);
+        s.desired = true;
+        s.traffic.vpn.download = 1728.;
+        let (reply, changed, action) = dispatch(&mut s, Request::Dashboard {}, true);
+        assert!(!changed && action.is_none() && s.panel_seen.is_some());
+        let serialized = serde_json::to_string(&reply).unwrap();
+        for secret in ["secret", "private", "11111111-2222", "LTE", "provider.test"] {
+            assert!(!serialized.contains(secret));
+        }
+        let d = reply.dashboard.unwrap();
+        assert!(d.connected && d.ready);
+        assert_eq!(d.servers.len(), 1);
+        assert_eq!(d.servers[0].ms, Some(73));
+        assert_eq!(d.download, 1728.);
+        assert_eq!(d.subscriptions[0].name, "Source");
+    }
+
+    #[test]
+    fn consent_is_required_and_only_visible_servers_can_be_enabled() {
+        let mut s = session();
+        let hidden = s.config.servers[1].id;
+        assert!(dispatch(&mut s, Request::Select { id: hidden }, true)
+            .0
+            .error
+            .is_some());
+        assert!(
+            dispatch(
+                &mut s,
+                Request::SetMode {
+                    mode: Mode::Automatic
+                },
+                true
+            )
+            .1
+        );
+        assert!(dispatch(&mut s, Request::Connect {}, true)
+            .0
+            .error
+            .is_some());
+        assert!(!s.config.settings.main_chrome);
+        assert!(
+            dispatch(
+                &mut s,
+                Request::SetAuto {
+                    id: None,
+                    enabled: true
+                },
+                true
+            )
+            .1
+        );
+        assert!(s.config.servers[0].auto && !s.config.servers[1].auto);
+        let (reply, changed, action) = dispatch(&mut s, Request::Connect {}, true);
+        assert!(reply.error.is_none() && changed && s.config.settings.main_chrome);
+        assert!(matches!(action, Some(Command::Connect)));
+        s.desired = true;
+        assert!(dispatch(
+            &mut s,
+            Request::SetAuto {
+                id: None,
+                enabled: false
+            },
+            true
+        )
+        .0
+        .error
+        .is_some());
+        assert!(matches!(
+            dispatch(&mut s, Request::Disconnect {}, true).2,
+            Some(Command::Disconnect)
+        ));
+    }
+
+    #[test]
+    fn panel_does_not_take_over_a_separate_browser() {
+        let mut s = session();
+        s.desired = true;
+        for cmd in [
+            Request::Connect {},
+            Request::Disconnect {},
+            Request::SetMode { mode: Mode::Backup },
+        ] {
+            let (reply, saved, action) = dispatch(&mut s, cmd, true);
+            assert!(reply.error.is_some() && !saved && action.is_none());
+        }
+        assert!(!s.config.settings.main_chrome);
+    }
+
+    #[test]
+    fn panel_uses_the_existing_import_refresh_and_probe_workers() {
+        let mut s = session();
+        assert!(dispatch(
+            &mut s,
+            Request::Import {
+                text: "http://example.test/".into()
+            },
+            true
+        )
+        .0
+        .error
+        .is_some());
+        assert!(matches!(
+            dispatch(
+                &mut s,
+                Request::Import {
+                    text: "https://example.test/".into()
+                },
+                true
+            )
+            .2,
+            Some(Command::Import(_))
+        ));
+        let id = s.config.subscriptions[0].id;
+        assert!(
+            matches!(dispatch(&mut s, Request::Refresh {id:Some(id)}, true).2, Some(Command::UpdateSubscriptions(Some(v))) if v==id)
+        );
+        assert!(matches!(
+            dispatch(&mut s, Request::CheckAll {}, true).2,
+            Some(Command::CheckAll)
+        ));
+        s.importing = true;
+        assert!(dispatch(&mut s, Request::Refresh { id: None }, true)
+            .0
+            .error
+            .is_some());
+    }
+
+    #[test]
+    fn heartbeat_only_keeps_an_active_session_alive() {
+        let mut s = session();
+        s.background = true;
+        let old = Instant::now() - Duration::from_secs(31);
+        dispatch(&mut s, Request::Sync { applied_port: None }, true);
+        assert!(s.background_idle(old));
+        s.desired = true;
+        assert!(!s.background_idle(old));
+        s.extension_seen = Some((old, true));
+        assert!(s.background_idle(old));
+        s.importing = true;
+        assert!(!s.background_idle(old));
+        s.importing = false;
+        dispatch(&mut s, Request::Dashboard {}, true);
+        assert!(!s.background_idle(old));
+        dispatch(&mut s, Request::ShowClient {}, true);
+        assert!(s.show_window);
+    }
+}

@@ -1,0 +1,164 @@
+"""Full MV3 -> Native Messaging -> packaged client -> local VLESS peer, in Windows CI."""
+from contextlib import contextmanager, ExitStack
+from pathlib import Path
+import base64
+import hashlib
+import json
+import os
+import subprocess
+import tempfile
+import time
+import winreg
+
+from playwright.sync_api import sync_playwright, expect
+
+if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+    raise RuntimeError("Run only on a fresh Windows GitHub-hosted runner")
+root = Path(__file__).resolve().parents[1]
+app = root / "dist/portable/VLESS-Chrome-Client-Windows-x64"
+ext = app / "extension"
+manifest = json.loads((ext / "manifest.json").read_text(encoding="utf-8"))
+digest = hashlib.sha256(base64.b64decode(manifest["key"])).hexdigest()[:32]
+origin = "chrome-extension://" + "".join(chr(97 + int(c, 16)) for c in digest) + "/"
+host = "com.radiovanya.vless_client"
+target = os.environ["VLESS_BROWSER_TARGET"]
+local = target.replace("browser.vless.test", "127.0.0.1").removesuffix("/browser-check")
+
+
+@contextmanager
+def bridge(name, manifest_path):
+    key = rf"Software\{name}\NativeMessagingHosts\{host}"
+    try:
+        existing = winreg.OpenKey(winreg.HKEY_CURRENT_USER, key)
+    except FileNotFoundError:
+        pass
+    else:
+        existing.Close()
+        raise RuntimeError("Refusing to overwrite an existing registration")
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as handle:
+        winreg.SetValueEx(handle, "", 0, winreg.REG_SZ, str(manifest_path))
+    try:
+        yield
+    finally:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
+
+
+def prepare(folder):
+    data = folder / "VlessChromeClient"
+    data.mkdir()
+    # Provide a private, local HTTPS probe. The user-facing popup imports the subscription.
+    settings = dict(probe_url=local + "/generate_204", auto_updates=False, interval_secs=60)
+    env = dict(os.environ, LOCALAPPDATA=str(folder), FIXTURE=json.dumps(dict(settings=settings)))
+    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", """
+        $ErrorActionPreference = 'Stop'
+        Add-Type -AssemblyName System.Security
+        $data = [Text.Encoding]::UTF8.GetBytes($env:FIXTURE)
+        $sealed = [Security.Cryptography.ProtectedData]::Protect($data, $null, 'CurrentUser')
+        [IO.File]::WriteAllBytes((Join-Path $env:LOCALAPPDATA 'VlessChromeClient/config.dpapi'), $sealed)
+    """], env=env, check=True, timeout=25)
+    path = folder / "bridge.json"
+    path.write_text(json.dumps(dict(name=host, description="CI fixture", type="stdio",
+                                    path=str(app / "vless-native-host.exe"),
+                                    allowed_origins=[origin])), encoding="utf-8")
+    return path
+
+
+def routing(page, port):
+    page.wait_for_function("""async port => {
+        const proxy = await chrome.proxy.settings.get({incognito:false});
+        const rtc = await chrome.privacy.network.webRTCIPHandlingPolicy.get({incognito:false});
+        const ours = setting => setting.levelOfControl === "controlled_by_this_extension";
+        return port ? ours(proxy) && ours(rtc) && rtc.value === "disable_non_proxied_udp"
+            && proxy.value.rules?.singleProxy?.port === port
+            : !ours(proxy) && !ours(rtc);
+    }""", arg=port, timeout=12000)
+
+
+def verify(context, page):
+    page.goto(origin + "popup.html")
+    page.set_default_timeout(20000)
+    page.locator("#empty").wait_for()
+    routing(page, 0)
+    page.click("#power")
+    page.fill("#link", local + "/panel-subscription")
+    page.click("#send")
+    expect(page.locator("#notice")).to_contain_text("Загружено", timeout=25000)
+    assert page.input_value("#link") == ""
+    page.click("#refresh")
+    expect(page.locator("#notice")).to_contain_text("Обновлено", timeout=25000)
+    page.click("nav [data-tab=home]")
+    page.fill("#search", "Нидерланды")
+    expect(page.locator(".server")).to_have_count(1)
+    page.click(".server button")
+    expect(page.locator("#server")).to_contain_text("Нидерланды")
+    page.fill("#search", "")
+    page.click("#check")
+    page.locator(".measured").first.wait_for(timeout=45000)
+    page.click("#power")
+    expect(page.locator("#status")).to_have_text("Подключено", timeout=45000)
+    routing(page, 10809)
+    assert page.evaluate("document.body.scrollWidth <= 392 && document.body.scrollHeight <= 562")
+    page.mouse.move(2, 2)
+    page.locator("body").screenshot(path=root / "dist/Chrome-panel.png")
+
+    # This DNS name is resolved only by the local VLESS test peer.
+    site = context.new_page()
+    site.goto(target, timeout=15000)
+    expect(site.locator("body")).to_contain_text("vless-browser-route-verified")
+    site.close()
+    print("Chrome loaded the HTTPS marker through the packaged extension and VLESS peer")
+    page.click("#power")
+    routing(page, 0)
+    page.click("[data-mode=Automatic]")
+    page.locator("#bulk").wait_for()
+    if not page.locator(".server input:checked").count():
+        page.click("#bulk")
+    expect(page.locator(".server input:checked").first).to_be_checked()
+    page.click("#power")
+    expect(page.locator("#status")).to_have_text("Подключено", timeout=45000)
+    routing(page, 10809)
+    page.click("nav [data-tab=sites]")
+    page.locator("#domains p").wait_for()
+    page.select_option("#mode", "selected")
+    routing(page, 10810)
+    page.select_option("#mode", "except")
+    routing(page, 10811)
+    page.click("nav [data-tab=home]")
+    page.click("#power")
+    routing(page, 0)
+    expect(page.locator("#status")).to_have_text("Отключено")
+    page.click("#settings")
+    expect(page.locator("#version")).to_contain_text("В фоне")
+    assert page.evaluate("chrome.storage.local.get(null)") == {"mode": "except"}
+    print("Manual and automatic modes, subscription refresh, proxy ports and WebRTC restore passed")
+
+
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp, ExitStack() as stack:
+    folder = Path(temp)
+    manifest_path = prepare(folder)
+    for name in ("Chromium", r"Google\Chrome"):
+        stack.enter_context(bridge(name, manifest_path))
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch_persistent_context(
+            folder / "browser", channel="chromium", headless=True,
+            env=dict(os.environ, LOCALAPPDATA=temp),
+            viewport=dict(width=392, height=562),
+            args=[f"--disable-extensions-except={ext}", f"--load-extension={ext}"],
+            ignore_default_args=["--disable-extensions"])
+        page = browser.new_page()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        try:
+            verify(browser, page)
+            assert not errors, errors
+        except Exception:
+            print("Panel", page.locator("body").inner_text(timeout=3000)[:450], errors)
+            raise
+        finally:
+            browser.close()
+    session = folder / "VlessChromeClient/native-session.dpapi"
+    # Browser exit may terminate the entire native process job on Windows.
+    for _ in range(35):
+        if not session.exists():
+            break
+        time.sleep(1)
