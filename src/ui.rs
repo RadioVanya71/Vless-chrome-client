@@ -9,6 +9,7 @@ use zeroize::Zeroize;
 mod chrome_setup;
 mod design;
 mod features;
+mod home;
 mod labels;
 
 const BG: Color32 = Color32::from_rgb(11, 16, 27);
@@ -35,6 +36,7 @@ fn palette(theme: egui::Theme, color: Color32) -> Color32 {
     }
     match color {
         BG => Color32::from_rgb(244, 247, 252),
+        FIELD => Color32::from_rgb(239, 244, 251),
         RAIL => Color32::from_rgb(235, 241, 249),
         SURFACE => Color32::WHITE,
         HERO => Color32::from_rgb(225, 236, 251),
@@ -61,7 +63,6 @@ fn tr<'a>(ctx: &egui::Context, text: &'a str) -> &'a str {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Connection,
-    Servers,
     Applications,
     Sites,
     Subscriptions,
@@ -72,15 +73,13 @@ enum Page {
 impl Page {
     fn label(self, language: Language) -> &'static str {
         match (self, language) {
-            (Self::Connection, Language::Russian) => "Подключение",
-            (Self::Servers, Language::Russian) => "Серверы",
+            (Self::Connection, Language::Russian) => "Главная",
             (Self::Applications, Language::Russian) => "Приложения",
             (Self::Sites, Language::Russian) => "Сайты",
             (Self::Subscriptions, Language::Russian) => "Подписки",
             (Self::Settings, Language::Russian) => "Настройки",
             (Self::Journal, Language::Russian) => "Диагностика",
-            (Self::Connection, Language::English) => "Connection",
-            (Self::Servers, Language::English) => "Servers",
+            (Self::Connection, Language::English) => "Home",
             (Self::Applications, Language::English) => "Applications",
             (Self::Sites, Language::English) => "Sites",
             (Self::Subscriptions, Language::English) => "Subscriptions",
@@ -196,6 +195,7 @@ impl App {
                                 history.clear_undoer();
                                 history.store(ui.ctx(), edit.id);
                             }
+                            self.search.clear();
                             self.page = Page::Connection;
                             cmds.extend([Command::Save, Command::Connect]);
                         }
@@ -230,7 +230,8 @@ impl App {
                     let text = format!("Получено профилей: {total}. Можно выбрать: {count}");
                     ui.colored_label(if *unavailable > 0 { WARN } else { GOOD }, text);
                     if ui.button(tr(ui.ctx(), "Открыть серверы")).clicked() {
-                        self.page = Page::Servers;
+                        self.search.clear();
+                        self.page = Page::Connection;
                     }
                 }
                 Some(ImportFeedback::Failure(message)) => {
@@ -314,16 +315,13 @@ impl App {
         });
         if self.awaiting_import {
             match &s.import_feedback {
-                Some(ImportFeedback::Success { count, .. }) => {
+                Some(ImportFeedback::Success { .. }) => {
                     self.input.zeroize();
                     self.reveal = false;
                     self.awaiting_import = false;
                     if self.page == Page::Subscriptions {
-                        self.page = if *count > 0 {
-                            Page::Connection
-                        } else {
-                            Page::Servers
-                        };
+                        self.search.clear();
+                        self.page = Page::Connection;
                     }
                 }
                 Some(ImportFeedback::Failure(_)) => self.awaiting_import = false,
@@ -336,11 +334,13 @@ impl App {
         self.navigation(ctx, &s);
         traffic_bar(ctx, &s.traffic, s.config.settings.language);
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(tone(ctx, BG))
-                    .inner_margin(egui::Margin::symmetric(24, 20)),
-            )
+            .frame(egui::Frame::new().fill(tone(ctx, BG)).inner_margin(
+                if ctx.screen_rect().width() < 700. || ctx.screen_rect().height() < 540. {
+                    egui::Margin::symmetric(12, 10)
+                } else {
+                    egui::Margin::symmetric(20, 18)
+                },
+            ))
             .show(ctx, |ui| {
                 if s.updates.ready.is_some()
                     && self.page != Page::Settings
@@ -358,20 +358,26 @@ impl App {
                     .auto_shrink([false, false])
                     .show(ui, |ui| match self.page {
                         Page::Connection => {
-                            if let Some(page) = connection(ui, &mut s, &mut cmds) {
+                            ui.spacing_mut().item_spacing.y = if ui.available_height() < 460. {
+                                6.
+                            } else {
+                                12.
+                            };
+                            if let Some(page) = home::show(ui, &mut s, &mut cmds) {
                                 self.page = page;
                             }
-                        }
-                        Page::Servers => {
-                            if servers(
-                                ui,
-                                &mut s,
-                                &mut cmds,
-                                &mut self.sort,
-                                &mut self.details,
-                                &mut self.search,
-                            ) {
-                                self.page = Page::Subscriptions;
+                            if s.config.visible_servers().next().is_some() {
+                                servers(
+                                    ui,
+                                    &mut s,
+                                    &mut cmds,
+                                    &mut self.sort,
+                                    &mut self.details,
+                                    &mut self.search,
+                                );
+                            } else {
+                                refresh_feedback(ui, &s);
+                                unavailable_profiles(ui, &mut s, &mut cmds);
                             }
                         }
                         Page::Applications => features::applications(ui, &mut s, &mut cmds),
@@ -479,17 +485,26 @@ fn shield_outline(center: egui::Pos2) -> Vec<egui::Pos2> {
     outline
 }
 
-fn shield(ui: &mut egui::Ui, color: Color32, confirmed: bool) {
+fn shield(ui: &mut egui::Ui, color: Color32, confirmed: bool, large: bool) {
     use egui::emath::GuiRounding;
-    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(82.), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        egui::Vec2::splat(if large { 82. } else { 64. }),
+        egui::Sense::hover(),
+    );
     let p = ui.painter();
     let center = rect.center().round_to_pixels(p.pixels_per_point());
     let point = |x, y| center + egui::vec2(x, y);
     let color = tone(ui.ctx(), color);
     let ink = tone(ui.ctx(), BG);
-    design::backdrop(ui, center, color);
-    p.circle_filled(center, 41., color.gamma_multiply(0.055));
-    p.circle_filled(center, 34., color.gamma_multiply(0.10));
+    if large {
+        design::backdrop(ui, center, color);
+        p.circle_filled(center, 41., color.gamma_multiply(0.055));
+    }
+    p.circle_filled(
+        center,
+        if large { 34. } else { 32. },
+        color.gamma_multiply(0.10),
+    );
     p.add(egui::Shape::convex_polygon(
         shield_outline(center),
         color,
@@ -580,433 +595,12 @@ fn age(timestamp: Option<u64>) -> String {
     }
 }
 
-fn setup_action(s: &State) -> Option<(Page, &'static str)> {
-    if s.config.servers.is_empty() {
-        return Some((Page::Subscriptions, "Добавить сервер"));
-    }
-    let primary = s
-        .config
-        .visible_servers()
-        .find(|v| Some(v.id) == s.config.primary);
-    if s.config.visible_servers().next().is_none() {
-        return Some((Page::Settings, "Открыть настройки"));
-    }
-    match s.config.mode {
-        Mode::Manual if primary.is_none() => Some((Page::Servers, "Выбрать сервер")),
-        Mode::Automatic if !s.config.visible_servers().any(|v| v.auto) => {
-            Some((Page::Servers, "Выбрать серверы для авто"))
-        }
-        Mode::Backup if primary.is_none_or(|v| !v.auto) => {
-            Some((Page::Servers, "Выбрать основной сервер"))
-        }
-        _ => None,
-    }
-}
-
-fn connection(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Option<Page> {
-    let width = ui.available_width().min(416.0);
-    let compact = ui.ctx().screen_rect().height() < 540.0;
-    let mut destination = None;
-    ui.vertical_centered(|ui| {
-        ui.add_space(if compact {
-            0.0
-        } else {
-            ((ui.ctx().screen_rect().height() - 496.) * 0.45).clamp(10., 150.)
-        });
-        ui.allocate_ui_with_layout(
-            egui::vec2(width, 0.),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_width(width);
-                let connected = connection_status(ui, s, compact);
-                destination = connection_controls(ui, s, cmds, connected);
-                if let Some(page) = connection_details(ui, s, cmds) {
-                    destination = Some(page);
-                }
-            },
-        );
-    });
-    destination
-}
-
-fn connection_status(ui: &mut egui::Ui, s: &State, compact: bool) -> bool {
-    let confirmed = s
-        .current
-        .and_then(|id| s.quality.get(&id))
-        .and_then(|q| q.current_ms);
-    let checking = s.status == "Проверка соединения браузера…";
-    let connected = s.desired && confirmed.is_some() && !checking;
-    let awaiting_extension =
-        connected && s.config.settings.main_chrome && s.extension_status() != Some(true);
-    let (status, color) = if awaiting_extension {
-        ("Прокси Chrome не подтверждён", WARN)
-    } else if connected {
-        ("VPN подключён", GOOD)
-    } else if s.desired {
-        (s.status.as_str(), WARN)
-    } else if s.status.starts_with("Отключено") || s.status == "Ядро выбрано" {
-        ("VPN выключен", MUTED)
-    } else {
-        (s.status.as_str(), ERROR)
-    };
-    ui.vertical_centered(|ui| {
-        ui.spacing_mut().item_spacing.y = 5.;
-        if !compact {
-            let ready = connected && !awaiting_extension;
-            shield(
-                ui,
-                if ready {
-                    GOOD
-                } else if s.desired {
-                    WARN
-                } else {
-                    ACCENT
-                },
-                ready,
-            );
-        }
-        ui.label(
-            RichText::new(tr(ui.ctx(), status))
-                .size(if status.chars().count() > 26 {
-                    18.
-                } else {
-                    27.
-                })
-                .strong()
-                .color(tone(ui.ctx(), if color == MUTED { TEXT } else { color })),
-        );
-        if connected {
-            let elapsed = model::now().saturating_sub(s.last_switch.unwrap_or_else(model::now));
-            muted(
-                ui,
-                format!(
-                    "{}   ·   {:02}:{:02}:{:02}",
-                    ms(confirmed),
-                    elapsed / 3600,
-                    elapsed / 60 % 60,
-                    elapsed % 60
-                ),
-            );
-        } else if !s.desired && s.config.settings.main_chrome {
-            muted(ui, "Основной Chrome · через расширение");
-        } else if !s.desired {
-            muted(
-                ui,
-                format!(
-                    "{} {}",
-                    tr(ui.ctx(), "Только в отдельном окне"),
-                    s.config.settings.browser.label()
-                ),
-            );
-        } else {
-            ui.spinner();
-        }
-    });
-    ui.add_space(if compact { 0. } else { 18. });
-    connected
-}
-
-fn connection_controls(
-    ui: &mut egui::Ui,
-    s: &mut State,
-    cmds: &mut Vec<Command>,
-    connected: bool,
-) -> Option<Page> {
-    let mut destination = None;
-    ui.scope(|ui| {
-        ui.set_width(ui.available_width());
-        if s.config.servers.is_empty() && !s.desired {
-            muted(
-                ui,
-                "Добавьте подписку или ссылку на сервер, чтобы подключиться.",
-            );
-            if ui
-                .add_sized([ui.available_width(), 48.], action(ui, "Добавить подписку"))
-                .clicked()
-            {
-                destination = Some(Page::Subscriptions);
-            }
-            return;
-        }
-        if !s.desired && s.config.visible_servers().next().is_none() {
-            muted(ui, "Все серверы скрыты фильтром LTE.");
-            if ui
-                .add_sized([ui.available_width(), 48.], action(ui, "Открыть настройки"))
-                .clicked()
-            {
-                destination = Some(Page::Settings);
-            }
-            return;
-        }
-        if !s.desired {
-            egui::Frame::new().fill(tone(ui.ctx(),RAIL)).stroke(egui::Stroke::new(1_f32,tone(ui.ctx(),BORDER))).corner_radius(12.).inner_margin(3.).show(ui,|ui|{
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.;
-                let w = (ui.available_width() - 8.) / 3.;
-                for (mode, label) in [
-                    (Mode::Manual, "Вручную"),
-                    (Mode::Automatic, "Авто"),
-                    (Mode::Backup, "Резерв"),
-                ] {
-                    let active = s.config.mode == mode;
-                    let button = egui::Button::new(
-                        RichText::new(tr(ui.ctx(), label))
-                            .size(14.)
-                            .color(tone(ui.ctx(), if active { ACCENT } else { MUTED })),
-                    )
-                    .fill(tone(ui.ctx(), if active { ACTIVE_NAV } else { RAIL }))
-                    .stroke(egui::Stroke::NONE);
-                    if ui
-                        .add_sized([w, 33.], button)
-                        .on_hover_text(tr(ui.ctx(), mode.label()))
-                        .clicked()
-                        && !active
-                    {
-                        s.config.mode = mode;
-                        cmds.push(Command::Save);
-                    }
-                }
-            });
-            });
-        }
-        if s.desired {
-            if let Some(server) = s.config.visible_servers().find(|p| Some(p.id) == s.current) {
-                card(ui,SURFACE,|ui|{
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(RichText::new(server.label()).size(16.)).truncate()).on_hover_text(server.label());
-                    });
-                    muted(ui, s.config.mode.label());
-                });
-            }
-            if connected && s.config.settings.main_chrome {
-                match s.extension_status() {
-                    Some(true) => {},
-                    Some(false) => muted(
-                        ui,
-                        "Проверьте режим в расширении Chrome и настройки других прокси.",
-                    ),
-                    None => {
-                        muted(ui, "Откройте основной Chrome. Если расширение уже установлено, оно подключится само.");
-                        if ui.link(tr(ui.ctx(), "Настроить Chrome")).clicked() {
-                            destination = Some(Page::Settings);
-                        }
-                    }
-                }
-            } else if connected {
-                let label = format!(
-                    "{} {}",
-                    tr(ui.ctx(), "Открыть"),
-                    s.config.settings.browser.label()
-                );
-                if ui
-                    .add_sized([ui.available_width(), 48.], action(ui, &label))
-                    .clicked()
-                {
-                    cmds.push(Command::Chrome);
-                }
-            }
-            let label = if s.current.is_some() {
-                "Отключить"
-            } else {
-                "Отменить"
-            };
-            let button=if !connected || s.config.settings.main_chrome {
-                action(ui,label)
-            } else {
-                egui::Button::new(tr(ui.ctx(),label))
-            };
-            if ui.add_sized([ui.available_width(), 42.],button)
-                .clicked()
-            {
-                cmds.push(Command::Disconnect);
-            }
-        } else {
-            if s.config.mode == Mode::Automatic {
-                let total = s.config.visible_servers().count();
-                let count = s.config.visible_servers().filter(|v| v.auto).count();
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(format!(
-                        "{} {count} / {}",
-                        tr(ui.ctx(), "Разрешено серверов"),
-                        total
-                    ));
-                    if count < total && ui.button(tr(ui.ctx(), "Разрешить все для авто")).clicked()
-                    {
-                        for v in &mut s.config.servers {
-                            if s.config.settings.shows(v) {
-                                v.auto = true;
-                            }
-                        }
-                        cmds.push(Command::Save);
-                    }
-                });
-            } else {
-                if s.config.mode == Mode::Backup {
-                    muted(
-                        ui,
-                        "Переключение только при отказе. Отметьте основной сервер и резервные.",
-                    );
-                }
-                let primary = s
-                    .config
-                    .visible_servers()
-                    .find(|v| Some(v.id) == s.config.primary);
-                let selected = primary
-                    .map_or(tr(ui.ctx(), "Выбрать сервер"), |v| v.label())
-                    .to_owned();
-                let width = ui.available_width();
-                ui.scope(|ui| {
-                    ui.spacing_mut().interact_size.y = 46.;
-                    egui::ComboBox::from_id_salt("home-server")
-                        .width(width)
-                        .truncate()
-                        .selected_text(RichText::new(selected).size(16.))
-                        .show_ui(ui, |ui| {
-                            ui.set_max_width(width);
-                            ui.spacing_mut().interact_size.y = 28.;
-                            for server in s
-                                .config
-                                .servers
-                                .iter()
-                                .filter(|v| s.config.settings.shows(v))
-                            {
-                                if s.config.mode == Mode::Backup && !server.auto {
-                                    continue;
-                                }
-                                let mut label = server.label().to_owned();
-                                if let Some(latency) =
-                                    s.quality.get(&server.id).and_then(|q| q.current_ms)
-                                {
-                                    label.push_str(&format!("   ·   {}", ms(Some(latency))));
-                                }
-                                if ui
-                                    .selectable_value(&mut s.config.primary, Some(server.id), label)
-                                    .changed()
-                                {
-                                    cmds.push(Command::Save);
-                                }
-                            }
-                        });
-                });
-            }
-            let width = ui.available_width();
-            if let Some((page, label)) = setup_action(s) {
-                if ui.add_sized([width, 48.], action(ui, label)).clicked() {
-                    destination = Some(page);
-                }
-            } else {
-                let label = if s.config.settings.main_chrome {
-                    "Подключить".to_owned()
-                } else {
-                    format!(
-                        "{} {}",
-                        tr(ui.ctx(), "Подключить и открыть"),
-                        s.config.settings.browser.label()
-                    )
-                };
-                if ui
-                    .add_enabled_ui(s.proxy_ready, |ui| {
-                        ui.add_sized([width, 48.], action(ui, &label))
-                    })
-                    .inner
-                    .clicked()
-                {
-                    cmds.push(if s.config.settings.main_chrome {
-                        Command::Connect
-                    } else {
-                        Command::ConnectBrowser
-                    });
-                }
-            }
-        }
-    });
-
-    destination
-}
-
-fn connection_details(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Option<Page> {
-    let mut destination = None;
-    let selected_id = s.current.or(if s.config.mode == Mode::Automatic {
-        None
-    } else {
-        s.config.primary
-    });
-    let selected = s
-        .config
-        .visible_servers()
-        .find(|v| Some(v.id) == selected_id);
-    let subscription = selected.and_then(|server| server.source);
-    if s.config.servers.is_empty() && s.proxy_ready && s.config.subscriptions.is_empty() {
-        return None;
-    }
-    let id = ui.make_persistent_id("connection-details");
-    let mut details =
-        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
-    ui.horizontal(|ui| {
-        if !s.config.subscriptions.is_empty() {
-            let label = if subscription.is_none() && s.config.subscriptions.len() > 1 {
-                "Обновить подписки"
-            } else {
-                "Обновить подписку"
-            };
-            if s.importing {
-                ui.spinner();
-            } else if design::secondary(ui, label).clicked() {
-                cmds.push(Command::UpdateSubscriptions(subscription));
-            }
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let label = if details.is_open() {
-                "Скрыть подробности"
-            } else {
-                "Подробности"
-            };
-            if design::secondary(ui, label).clicked() {
-                details.toggle(ui);
-            }
-        });
-    });
-    if let Some(result) = s.refresh_feedback.as_ref().filter(|_| !s.importing) {
-        if result.updated > 0 {
-            muted(
-                ui,
-                format!("{} {}", tr(ui.ctx(), "Загружено серверов"), result.profiles),
-            );
-        }
-        if !result.errors.is_empty()
-            && ui
-                .link(tr(ui.ctx(), "Не удалось обновить подписку"))
-                .clicked()
-        {
-            destination = Some(Page::Subscriptions);
-        }
-    }
-    details.show_body_unindented(ui, |ui| {
-        if let Some(page) = technical_details(ui, s, cmds, selected_id) {
-            destination = Some(page);
-        }
-    });
-    destination
-}
-
 fn technical_details(
     ui: &mut egui::Ui,
     s: &mut State,
     cmds: &mut Vec<Command>,
     selected_id: Option<uuid::Uuid>,
 ) -> Option<Page> {
-    if s.desired {
-        ui.horizontal_wrapped(|ui| {
-            for mode in [Mode::Manual, Mode::Automatic, Mode::Backup] {
-                if ui
-                    .selectable_value(&mut s.config.mode, mode, tr(ui.ctx(), mode.label()))
-                    .changed()
-                {
-                    cmds.push(Command::Save);
-                }
-            }
-        });
-    }
     let selected = s
         .config
         .visible_servers()
@@ -1083,7 +677,7 @@ fn technical_details(
                 if !s.desired
                     && !s.config.settings.main_chrome
                     && !s.config.settings.launch_chrome
-                    && setup_action(s).is_none()
+                    && home::can_connect(s)
                     && ui
                         .add_enabled(
                             s.proxy_ready,
@@ -1113,6 +707,7 @@ struct ServerColumns {
     name: egui::Rect,
     status: egui::Rect,
     auto: egui::Rect,
+    expand: egui::Rect,
 }
 
 impl ServerColumns {
@@ -1120,15 +715,39 @@ impl ServerColumns {
         let cell = |left, right| {
             egui::Rect::from_min_max(egui::pos2(left, row.top()), egui::pos2(right, row.bottom()))
         };
-        let end = row.right() - 10.0;
+        let end = row.right() - 36.0;
         let status = end - if row.width() < 490.0 { 125.0 } else { 165.0 };
         Self {
             primary: cell(row.left() + 6.0, row.left() + 32.0),
             name: cell(row.left() + 38.0, status - 8.0),
             status: cell(status, end - 38.0),
             auto: cell(end - 29.0, end),
+            expand: cell(end + 2., row.right() - 6.),
         }
     }
+}
+
+// egui's multi-click count spans widgets. Only a second click on this
+// same server name should start a connection, even if the table reorders.
+fn repeated_server_click(hit: &egui::Response, server: uuid::Uuid) -> bool {
+    let Some(pos) = hit.interact_pointer_pos() else {
+        return false;
+    };
+    let now = hit.ctx.input(|input| input.time);
+    let options = hit.ctx.options(|o| o.input_options.clone());
+    let key = egui::Id::new("last-server-name-click");
+    hit.ctx.data_mut(|data| {
+        let previous = data.remove_temp::<(uuid::Uuid, f64, egui::Pos2)>(key);
+        let repeated = previous.is_some_and(|(id, time, point)| {
+            id == server
+                && now - time <= options.max_double_click_delay
+                && pos.distance(point) <= options.max_click_dist
+        });
+        if !repeated {
+            data.insert_temp(key, (server, now, pos));
+        }
+        repeated
+    })
 }
 
 fn row_label(ui: &mut egui::Ui, rect: egui::Rect, text: RichText) -> egui::Response {
@@ -1179,8 +798,7 @@ fn servers(
     sort: &mut Sort,
     details: &mut Option<uuid::Uuid>,
     search: &mut String,
-) -> bool {
-    ui.set_max_width(ui.available_width().min(860.0));
+) {
     let mut ids = s
         .config
         .servers
@@ -1189,32 +807,57 @@ fn servers(
         .filter_map(|(i, server)| s.config.settings.shows(server).then_some(i))
         .collect::<Vec<_>>();
     let total = ids.len();
-    let unavailable = s.config.visible_unavailable().count();
-    let profile_count = total + unavailable;
+    let compact = ui.available_width() < 550.;
     ui.horizontal(|ui| {
-        ui.label(RichText::new(tr(ui.ctx(), "Серверы")).size(25.).strong());
-        muted(ui, format!("{profile_count}"));
-        if total > 0 {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !search.is_empty()
-                    && ui
-                        .small_button("×")
-                        .on_hover_text(tr(ui.ctx(), "Очистить поиск"))
-                        .clicked()
-                {
-                    search.clear();
-                }
-                let width = (ui.available_width().min(220.) - 24.).max(60.);
-                ui.add(
-                    egui::TextEdit::singleline(search)
-                        .id_salt("server-search")
-                        .desired_width(width)
-                        .margin(egui::Margin::symmetric(10, 6))
-                        .hint_text(tr(ui.ctx(), "Поиск сервера")),
-                );
-            });
+        ui.spacing_mut().item_spacing.x = if compact { 6. } else { 10. };
+        if !compact {
+            ui.label(RichText::new(tr(ui.ctx(), "Серверы")).size(19.).strong());
+            muted(ui, total.to_string());
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().button_padding.x = if compact { 7. } else { 10. };
+            if ui
+                .add_enabled(!s.probing, egui::Button::new(tr(ui.ctx(), "Проверить все")))
+                .clicked()
+            {
+                cmds.push(Command::CheckAll);
+            }
+            egui::ComboBox::from_id_salt("server-sort")
+                .width(110.)
+                .selected_text(tr(ui.ctx(), sort.label()))
+                .show_ui(ui, |ui| {
+                    for item in [Sort::Name, Sort::Latency, Sort::Stability] {
+                        ui.selectable_value(sort, item, tr(ui.ctx(), item.label()));
+                    }
+                });
+            if !search.is_empty()
+                && ui
+                    .small_button("×")
+                    .on_hover_text(tr(ui.ctx(), "Очистить поиск"))
+                    .clicked()
+            {
+                search.clear();
+            }
+            let width = (ui.available_width() - 22.).clamp(72., 245.);
+            ui.add(
+                egui::TextEdit::singleline(search)
+                    .id_salt("server-search")
+                    .desired_width(width)
+                    .margin(egui::Margin::symmetric(9, 6))
+                    .hint_text(tr(ui.ctx(), "Поиск сервера")),
+            );
+        });
     });
+    if s.probing {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            muted(
+                ui,
+                format!("{} {}", tr(ui.ctx(), "Осталось"), s.pending_checks.len()),
+            );
+        });
+    }
+    refresh_feedback(ui, s);
     let query = search.trim().to_lowercase();
     if !query.is_empty() {
         ids.retain(|i| {
@@ -1223,76 +866,9 @@ fn servers(
                 || profile.country.to_lowercase().contains(&query)
         });
     }
-    let mut open_subscriptions = false;
-    let refresh_label = match s.config.subscriptions.len() {
-        0 => "Добавить подписку",
-        1 => "Обновить подписку",
-        _ => "Обновить подписки",
-    };
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .add_enabled(!s.importing, egui::Button::new(tr(ui.ctx(), refresh_label)))
-            .clicked()
-        {
-            if s.config.subscriptions.is_empty() {
-                open_subscriptions = true;
-            } else {
-                cmds.push(Command::UpdateSubscriptions(None));
-            }
-        }
-        egui::ComboBox::from_id_salt("server-sort")
-            .selected_text(tr(ui.ctx(), sort.label()))
-            .show_ui(ui, |ui| {
-                for item in [Sort::Name, Sort::Latency, Sort::Stability] {
-                    ui.selectable_value(sort, item, tr(ui.ctx(), item.label()));
-                }
-            });
-        if ui
-            .add_enabled(
-                total > 0 && !s.probing,
-                egui::Button::new(tr(ui.ctx(), "Проверить все")),
-            )
-            .clicked()
-        {
-            cmds.push(Command::CheckAll);
-        }
-        if s.probing {
-            ui.spinner();
-            muted(ui, format!("Осталось: {}", s.pending_checks.len()));
-        }
-    });
-    if total > 0 && s.config.mode == Mode::Automatic {
-        let count = s.config.visible_servers().filter(|v| v.auto).count();
-        muted(
-            ui,
-            format!(
-                "{}  ·  {count} / {total}",
-                tr(ui.ctx(), "Отметьте нужные серверы в столбце «Авто».")
-            ),
-        );
-    }
-    if total > 0 && s.config.mode == Mode::Manual && !s.desired {
-        muted(
-            ui,
-            "Дважды нажмите на название сервера, чтобы подключиться.",
-        );
-    }
-    refresh_feedback(ui, s);
-    if total > 0 && ids.is_empty() {
+    if ids.is_empty() {
         muted(ui, "Серверы не найдены");
-        return open_subscriptions;
-    }
-    if profile_count == 0
-        && (!s.config.servers.is_empty() || !s.config.unavailable_profiles.is_empty())
-    {
-        muted(ui, "Все серверы скрыты фильтром LTE.");
-        return open_subscriptions;
-    }
-    if profile_count == 0 {
-        return card(ui, SURFACE, |ui| {
-            muted(ui, "Список пуст.");
-            ui.add(action(ui, "Добавить сервер")).clicked()
-        }) || open_subscriptions;
+        return;
     }
     ids.sort_by(|a, b| {
         let a = &s.config.servers[*a];
@@ -1324,214 +900,256 @@ fn servers(
             tone(ui.ctx(), MUTED),
         );
     }
-    let unchecked = Quality::default();
-    let mut remove = None;
-    for (position, index) in ids.into_iter().enumerate() {
-        let server = &mut s.config.servers[index];
-        let q = s.quality.get(&server.id).unwrap_or(&unchecked);
-        let active = s.current == Some(server.id);
-        let color = match q.current_ms {
-            Some(ms) if ms > s.config.settings.max_ping_ms as f64 => WARN,
-            Some(_) => GOOD,
-            None if q.last_check.is_some() => ERROR,
-            None => MUTED,
-        };
-        let pending = s.pending_checks.contains(&server.id);
-        let (result, color) = if pending {
-            ("В очереди…".into(), MUTED)
-        } else if let Some(value) = q.current_ms {
-            (ms(Some(value)), color)
-        } else if let Some(reason) = &q.last_error {
-            (crate::health::short_reason(reason).into(), color)
-        } else {
-            ("—".into(), MUTED)
-        };
-        ui.push_id(server.id, |ui| {
-            let (row, _) = ui.allocate_exact_size(
-                egui::vec2(width, if compact { 30.0 } else { 32.0 }),
-                egui::Sense::hover(),
-            );
-            let cols = ServerColumns::new(row);
-            let primary = s.config.primary == Some(server.id);
-            let hovered = ui.rect_contains_pointer(row);
-            let fill = if primary || hovered {
-                ACTIVE_NAV
-            } else if position % 2 == 0 {
-                SURFACE
-            } else {
-                RAIL
-            };
-            ui.painter().rect_filled(row, 0.0, tone(ui.ctx(), fill));
-            if primary {
-                ui.painter().rect_filled(
-                    egui::Rect::from_min_size(row.min, egui::vec2(3.0, row.height())),
-                    0.0,
-                    tone(ui.ctx(), ACCENT),
-                );
-            }
-            let radio = ui.put(cols.primary, egui::RadioButton::new(primary, ""));
-            if radio
-                .on_hover_text(tr(ui.ctx(), "Выбрать основным"))
-                .clicked()
-            {
-                s.config.primary = Some(server.id);
-                cmds.push(Command::Save);
-            }
-            let label = if server.country.is_empty() {
-                server.label().to_owned()
-            } else {
-                format!("{} · {}", server.label(), server.country)
-            };
-            let name = RichText::new(label).color(tone(ui.ctx(), if active { GOOD } else { TEXT }));
-            let name_hit = row_label(ui, cols.name, name);
-            if name_hit.double_clicked()
-                && !s.desired
-                && s.proxy_ready
-                && s.config.mode == Mode::Manual
-            {
-                s.config.primary = Some(server.id);
-                cmds.extend([Command::Save, Command::ConnectBrowser]);
-                *details = None;
-            } else if name_hit.on_hover_text(server.label()).clicked() {
-                *details = (Some(server.id) != *details).then_some(server.id);
-            }
-            let hint = q.last_error.as_deref().unwrap_or("HTTPS через VLESS");
-            if row_label(
-                ui,
-                cols.status,
-                RichText::new(result)
-                    .size(13.0)
-                    .color(tone(ui.ctx(), color)),
-            )
-            .on_hover_text(hint)
-            .clicked()
-            {
-                *details = (Some(server.id) != *details).then_some(server.id);
-            }
-            if ui
-                .put(cols.auto, egui::Checkbox::without_text(&mut server.auto))
-                .on_hover_text(tr(ui.ctx(), "Участвует в автопереключении"))
-                .changed()
-            {
-                cmds.push(Command::Save);
-            }
-            if *details == Some(server.id) {
-                card(ui, SURFACE, |ui| {
-                    ui.label(format!(
-                        "{}:{}  ·  {} / {} {}",
-                        server.host, server.port, server.transport, server.security, server.flow
-                    ));
-                    if let Some(sub) = s
-                        .config
-                        .subscriptions
-                        .iter()
-                        .find(|sub| Some(sub.id) == server.source)
-                    {
-                        muted(ui, format!("{} «{}»", tr(ui.ctx(), "Подписка"), sub.name));
+    let h = ui.available_height().max(85.);
+    egui::ScrollArea::vertical()
+        .id_salt(("server-rows", query))
+        .max_height(h)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            let unchecked = Quality::default();
+            let mut remove = None;
+            for (position, index) in ids.into_iter().enumerate() {
+                let server = &mut s.config.servers[index];
+                let q = s.quality.get(&server.id).unwrap_or(&unchecked);
+                let active = s.current == Some(server.id);
+                let color = match q.current_ms {
+                    Some(ms) if ms > s.config.settings.max_ping_ms as f64 => WARN,
+                    Some(_) => GOOD,
+                    None if q.last_check.is_some() => ERROR,
+                    None => MUTED,
+                };
+                let pending = s.pending_checks.contains(&server.id);
+                let (result, color) = if pending {
+                    ("В очереди…".into(), MUTED)
+                } else if let Some(value) = q.current_ms {
+                    (ms(Some(value)), color)
+                } else if let Some(reason) = &q.last_error {
+                    (crate::health::short_reason(reason).into(), color)
+                } else {
+                    ("—".into(), MUTED)
+                };
+                ui.push_id(server.id, |ui| {
+                    let (row, _) = ui.allocate_exact_size(
+                        egui::vec2(width, if compact { 30.0 } else { 32.0 }),
+                        egui::Sense::hover(),
+                    );
+                    let cols = ServerColumns::new(row);
+                    let primary = s.config.primary == Some(server.id);
+                    let hovered = ui.rect_contains_pointer(row);
+                    let fill = if primary || hovered {
+                        ACTIVE_NAV
+                    } else if position % 2 == 0 {
+                        SURFACE
                     } else {
-                        muted(ui, "Добавлен вручную");
-                    }
-                    if active {
-                        ui.colored_label(tone(ui.ctx(), GOOD), "Текущий сервер");
-                    }
-                    if let Some(reason) = &q.last_error {
-                        ui.colored_label(tone(ui.ctx(), WARN), reason);
-                    }
-                    if let Some(route) = s.config.verified.get(&server.id) {
-                        if let Some(core) = route.core {
-                            muted(
-                                ui,
-                                format!(
-                                    "{} · {}",
-                                    tr(ui.ctx(), "Последняя успешная проверка"),
-                                    core.label()
-                                ),
-                            );
-                        }
-                        if let Some(profile) = &route.profile {
-                            muted(
-                                ui,
-                                format!(
-                                    "{} · {}",
-                                    tr(ui.ctx(), "Отличия от исходного профиля"),
-                                    server.connection_differences(profile).join(", ")
-                                ),
-                            );
-                        }
-                    }
-                    for kind in [
-                        crate::protocol::CoreKind::SingBox,
-                        crate::protocol::CoreKind::Xray,
-                    ] {
-                        if let Err(error) = kind.supports(server) {
-                            muted(ui, format!("{} · {error}", kind.label()));
-                        }
-                    }
-                    muted(
-                        ui,
-                        format!(
-                            "Средняя: {}   ·   EWMA: {}   ·   Ошибки: {:.0}%",
-                            ms(q.mean()),
-                            ms(q.ewma_ms),
-                            100.0 * q.error_rate()
-                        ),
-                    );
-                    muted(
-                        ui,
-                        format!("Последняя успешная проверка: {}", age(q.last_success)),
-                    );
-                    let cooldown = q.cooldown_until.saturating_sub(model::now());
-                    if cooldown > 0 {
-                        ui.colored_label(
-                            tone(ui.ctx(), WARN),
-                            format!("Пауза после ошибки: ещё {cooldown} с"),
+                        RAIL
+                    };
+                    ui.painter().rect_filled(row, 0.0, tone(ui.ctx(), fill));
+                    if primary {
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(row.min, egui::vec2(3.0, row.height())),
+                            0.0,
+                            tone(ui.ctx(), ACCENT),
                         );
                     }
-                    ui.horizontal_wrapped(|ui| {
-                        let name = server.custom_name.get_or_insert_with(String::new);
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(name)
-                                    .hint_text(tr(ui.ctx(), "Название сервера")),
-                            )
-                            .lost_focus()
-                        {
-                            cmds.push(Command::Save);
+                    let radio = ui.put(cols.primary, egui::RadioButton::new(primary, ""));
+                    if radio
+                        .on_hover_text(tr(ui.ctx(), "Выбрать основным"))
+                        .clicked()
+                    {
+                        s.config.primary = Some(server.id);
+                        cmds.push(Command::Save);
+                    }
+                    let label = if server.country.is_empty() {
+                        server.label().to_owned()
+                    } else {
+                        format!("{} · {}", server.label(), server.country)
+                    };
+                    let name = RichText::new(label)
+                        .color(tone(ui.ctx(), if active { GOOD } else { TEXT }));
+                    let name_hit = row_label(ui, cols.name, name)
+                        .on_hover_text(server.label())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if name_hit.clicked() {
+                        if !s.desired && s.config.mode != Mode::Automatic {
+                            if !primary {
+                                s.config.primary = Some(server.id);
+                                cmds.push(Command::Save);
+                            }
+                            if s.proxy_ready
+                                && s.config.mode == Mode::Manual
+                                && repeated_server_click(&name_hit, server.id)
+                            {
+                                cmds.push(home::connect_command(&s.config.settings));
+                                *details = None;
+                            }
+                        } else {
+                            *details = (Some(server.id) != *details).then_some(server.id);
                         }
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut server.country)
-                                    .hint_text(tr(ui.ctx(), "Страна"))
-                                    .desired_width(96.0)
-                                    .char_limit(30),
-                            )
-                            .lost_focus()
-                        {
-                            cmds.push(Command::Save);
-                        }
-                        if ui
-                            .button(
-                                RichText::new(tr(ui.ctx(), "Удалить")).color(tone(ui.ctx(), ERROR)),
-                            )
-                            .clicked()
-                        {
-                            remove = Some(server.id);
-                        }
-                    });
+                    }
+                    let arrow = ui
+                        .interact(cols.expand, ui.id().with("expand"), egui::Sense::click())
+                        .on_hover_text(tr(ui.ctx(), "Подробности"))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if arrow.clicked() {
+                        *details = (Some(server.id) != *details).then_some(server.id);
+                    }
+                    let center = cols.expand.center();
+                    let dy = if *details == Some(server.id) { -2. } else { 2. };
+                    let stroke = egui::Stroke::new(
+                        1.6_f32,
+                        tone(ui.ctx(), if arrow.hovered() { ACCENT } else { MUTED }),
+                    );
+                    ui.painter().add(egui::Shape::line(
+                        vec![
+                            center + egui::vec2(-4., -dy),
+                            center + egui::vec2(0., dy),
+                            center + egui::vec2(4., -dy),
+                        ],
+                        stroke,
+                    ));
+                    let hint = q.last_error.as_deref().unwrap_or("HTTPS через VLESS");
+                    if row_label(
+                        ui,
+                        cols.status,
+                        RichText::new(result)
+                            .size(13.0)
+                            .color(tone(ui.ctx(), color)),
+                    )
+                    .on_hover_text(hint)
+                    .clicked()
+                    {
+                        *details = (Some(server.id) != *details).then_some(server.id);
+                    }
+                    if ui
+                        .put(cols.auto, egui::Checkbox::without_text(&mut server.auto))
+                        .on_hover_text(tr(ui.ctx(), "Участвует в автопереключении"))
+                        .changed()
+                    {
+                        cmds.push(Command::Save);
+                    }
+                    if *details == Some(server.id) {
+                        card(ui, SURFACE, |ui| {
+                            ui.spacing_mut().item_spacing.y = 6.;
+                            ui.label(format!(
+                                "{}:{}  ·  {} / {} {}",
+                                server.host,
+                                server.port,
+                                server.transport,
+                                server.security,
+                                server.flow
+                            ));
+                            if let Some(sub) = s
+                                .config
+                                .subscriptions
+                                .iter()
+                                .find(|sub| Some(sub.id) == server.source)
+                            {
+                                muted(ui, format!("{} «{}»", tr(ui.ctx(), "Подписка"), sub.name));
+                            } else {
+                                muted(ui, "Добавлен вручную");
+                            }
+                            if active {
+                                ui.colored_label(tone(ui.ctx(), GOOD), "Текущий сервер");
+                            }
+                            if let Some(reason) = &q.last_error {
+                                ui.colored_label(tone(ui.ctx(), WARN), reason);
+                            }
+                            if let Some(route) = s.config.verified.get(&server.id) {
+                                if let Some(core) = route.core {
+                                    muted(
+                                        ui,
+                                        format!(
+                                            "{} · {}",
+                                            tr(ui.ctx(), "Последняя успешная проверка"),
+                                            core.label()
+                                        ),
+                                    );
+                                }
+                                if let Some(profile) = &route.profile {
+                                    muted(
+                                        ui,
+                                        format!(
+                                            "{} · {}",
+                                            tr(ui.ctx(), "Отличия от исходного профиля"),
+                                            server.connection_differences(profile).join(", ")
+                                        ),
+                                    );
+                                }
+                            }
+                            for kind in [
+                                crate::protocol::CoreKind::SingBox,
+                                crate::protocol::CoreKind::Xray,
+                            ] {
+                                if let Err(error) = kind.supports(server) {
+                                    muted(ui, format!("{} · {error}", kind.label()));
+                                }
+                            }
+                            muted(
+                                ui,
+                                format!(
+                                    "Средняя: {}   ·   EWMA: {}   ·   Ошибки: {:.0}%",
+                                    ms(q.mean()),
+                                    ms(q.ewma_ms),
+                                    100.0 * q.error_rate()
+                                ),
+                            );
+                            muted(
+                                ui,
+                                format!("Последняя успешная проверка: {}", age(q.last_success)),
+                            );
+                            let cooldown = q.cooldown_until.saturating_sub(model::now());
+                            if cooldown > 0 {
+                                ui.colored_label(
+                                    tone(ui.ctx(), WARN),
+                                    format!("Пауза после ошибки: ещё {cooldown} с"),
+                                );
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                let name = server.custom_name.get_or_insert_with(String::new);
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(name)
+                                            .hint_text(tr(ui.ctx(), "Название сервера")),
+                                    )
+                                    .lost_focus()
+                                {
+                                    cmds.push(Command::Save);
+                                }
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut server.country)
+                                            .hint_text(tr(ui.ctx(), "Страна"))
+                                            .desired_width(96.0)
+                                            .char_limit(30),
+                                    )
+                                    .lost_focus()
+                                {
+                                    cmds.push(Command::Save);
+                                }
+                                if ui
+                                    .button(
+                                        RichText::new(tr(ui.ctx(), "Удалить"))
+                                            .color(tone(ui.ctx(), ERROR)),
+                                    )
+                                    .clicked()
+                                {
+                                    remove = Some(server.id);
+                                }
+                            });
+                        });
+                    }
                 });
             }
+            if let Some(id) = remove {
+                s.config.servers.retain(|server| server.id != id);
+                s.config.verified.remove(&id);
+                if s.config.primary == Some(id) {
+                    s.config.primary = None;
+                }
+                cmds.push(Command::Save);
+            }
+            unavailable_profiles(ui, s, cmds);
         });
-    }
-    if let Some(id) = remove {
-        s.config.servers.retain(|server| server.id != id);
-        s.config.verified.remove(&id);
-        if s.config.primary == Some(id) {
-            s.config.primary = None;
-        }
-        cmds.push(Command::Save);
-    }
-    unavailable_profiles(ui, s, cmds);
-    open_subscriptions
 }
 
 fn unavailable_profiles(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) {
@@ -2168,7 +1786,7 @@ mod tests {
         assert!(!settings.shapes.iter().any(
             |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Сетевое ядро и порты")
         ));
-        let list = click(&mut app, &ctx, size, text_rect(&settings, "Серверы"));
+        let list = click(&mut app, &ctx, size, text_rect(&settings, "Главная"));
         click(&mut app, &ctx, size, text_rect(&list, "Поиск сервера"));
         for key in ["s", "m", "a", "r", "t"] {
             home_frame(&mut app, &ctx, size, vec![egui::Event::Text(key.into())]);
@@ -2182,7 +1800,8 @@ mod tests {
         let ctx = egui::Context::default();
         let size = egui::vec2(480., 440.);
         let (mut app, mut rx) = home_fixture(&ctx, Mode::Manual, false);
-        app.page = Page::Servers;
+        app.page = Page::Connection;
+        app.state.lock().unwrap().config.mode = Mode::Automatic;
         let primary = app.state.lock().unwrap().config.primary;
         app.search = "  НИДЕР  ".into();
         let results = home_frame(&mut app, &ctx, size, vec![]);
@@ -2195,6 +1814,104 @@ mod tests {
         text_rect(&all, "DE   SMART-Германия");
         assert_eq!(app.state.lock().unwrap().config.primary, primary);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn navigation_opens_every_page_without_an_overflow_menu() {
+        for size in [egui::vec2(480., 440.), egui::vec2(820., 628.)] {
+            let ctx = egui::Context::default();
+            let (mut app, _rx) = home_fixture(&ctx, Mode::Manual, false);
+            let mut frame = home_frame(&mut app, &ctx, size, vec![]);
+            for page in [
+                Page::Subscriptions,
+                Page::Applications,
+                Page::Sites,
+                Page::Journal,
+                Page::Settings,
+                Page::Connection,
+            ] {
+                assert!(!frame
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Ещё")));
+                let label = page.label(Language::Russian);
+                frame = click(&mut app, &ctx, size, text_rect(&frame, label));
+                assert!(app.page == page, "{label} {size:?}");
+            }
+            text_rect(&frame, "Подключить");
+            text_rect(&frame, "Проверить все");
+            text_rect(&frame, "NL   BRIDGE-Нидерланды");
+        }
+    }
+
+    #[test]
+    fn scrolling_the_server_list_keeps_connection_controls_visible() {
+        for size in [egui::vec2(480., 440.), egui::vec2(820., 628.)] {
+            let ctx = egui::Context::default();
+            let (mut app, mut rx) = home_fixture(&ctx, Mode::Manual, false);
+            {
+                let mut state = app.state.lock().unwrap();
+                for n in 0..40 {
+                    let mut row = state.config.servers[0].clone();
+                    row.id = uuid::Uuid::new_v4();
+                    row.name = format!("US {n:02}");
+                    state.config.servers.push(row);
+                }
+            }
+            let frame = home_frame(&mut app, &ctx, size, vec![]);
+            let button = text_rect(&frame, "Подключить");
+            let second = text_rect(&frame, "NL   BRIDGE-Нидерланды");
+            let pointer = second.center();
+            assert!(pointer.y < size.y - 35.);
+            let mut moved = home_frame(&mut app, &ctx, size, vec![]);
+            for _ in 0..5 {
+                moved = home_frame(
+                    &mut app,
+                    &ctx,
+                    size,
+                    vec![
+                        egui::Event::PointerMoved(pointer),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0., -15.),
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+            assert_eq!(text_rect(&moved, "Подключить"), button);
+            assert!(text_rect(&moved, "US 00").top() < second.top() + 28.);
+            click(&mut app, &ctx, size, text_rect(&moved, "Проверить все"));
+            assert!(matches!(rx.try_recv(), Ok(Command::CheckAll)));
+        }
+    }
+
+    #[test]
+    fn row_details_leave_selection_unchanged_and_double_click_connects() {
+        let size = egui::vec2(820., 628.);
+        let ctx = egui::Context::default();
+        let (mut app, mut rx) = home_fixture(&ctx, Mode::Manual, false);
+        let frame = home_frame(&mut app, &ctx, size, vec![]);
+        let row = text_rect(&frame, "NL   BRIDGE-Нидерланды");
+        let primary = app.state.lock().unwrap().config.primary;
+        let arrow = egui::Rect::from_center_size(
+            egui::pos2(size.x - 40., row.center().y),
+            egui::vec2(6., 6.),
+        );
+        let expanded = click(&mut app, &ctx, size, arrow);
+        assert!(app.details.is_some());
+        assert_eq!(app.state.lock().unwrap().config.primary, primary);
+        let selected = click(
+            &mut app,
+            &ctx,
+            size,
+            text_rect(&expanded, "NL   BRIDGE-Нидерланды"),
+        );
+        assert!(matches!(rx.try_recv(), Ok(Command::Save)));
+        assert!(rx.try_recv().is_err());
+        click(&mut app, &ctx, size, row);
+        assert!(matches!(rx.try_recv(), Ok(Command::ConnectBrowser)));
+        text_rect(&selected, "Проверить все");
     }
 
     #[test]
@@ -2226,11 +1943,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (mut app, mut rx) = home_fixture(&ctx, Mode::Manual, false);
         let mut frame = home_frame(&mut app, &ctx, size, vec![]);
-        for label in [
-            "DE   SMART-Германия",
-            "NL   BRIDGE-Нидерланды",
-            "Подключить и открыть Google Chrome",
-        ] {
+        for label in ["NL   BRIDGE-Нидерланды", "Подключить"] {
             frame = click(&mut app, &ctx, size, text_rect(&frame, label));
         }
         let s = app.state.lock().unwrap();
@@ -2266,11 +1979,8 @@ mod tests {
             let ctx = egui::Context::default();
             let (mut app, mut rx) = home_fixture(&ctx, Mode::Manual, false);
             let mut frame = home_frame(&mut app, &ctx, size, vec![]);
-            for label in [
-                "Авто",
-                "Разрешить все для авто",
-                "Подключить и открыть Google Chrome",
-            ] {
+            for label in ["Авто", "Разрешить все для авто", "Подключить"]
+            {
                 let rect = text_rect(&frame, label);
                 assert!(
                     rect.right() < size.x && rect.bottom() < size.y - 30.,
@@ -2314,7 +2024,7 @@ mod tests {
         click(&mut app, &ctx, size, text_rect(&settings, "Скрыть LTE"));
         assert!(matches!(rx.try_recv(), Ok(Command::Save)));
         assert!(app.state.lock().unwrap().config.settings.hide_lte);
-        app.page = Page::Servers;
+        app.page = Page::Connection;
         let list = home_frame(&mut app, &ctx, size, vec![]);
         text_rect(&list, "NL   BRIDGE-Нидерланды");
         assert!(!list

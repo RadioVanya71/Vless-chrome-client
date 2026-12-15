@@ -1,0 +1,360 @@
+use super::*;
+
+pub(super) fn can_connect(s: &State) -> bool {
+    let primary = s
+        .config
+        .visible_servers()
+        .find(|v| Some(v.id) == s.config.primary);
+    match s.config.mode {
+        Mode::Manual => primary.is_some(),
+        Mode::Automatic => s.config.visible_servers().any(|v| v.auto),
+        Mode::Backup => primary.is_some_and(|v| v.auto),
+    }
+}
+
+pub(super) fn connect_command(settings: &Settings) -> Command {
+    if settings.main_chrome {
+        Command::Connect
+    } else {
+        Command::ConnectBrowser
+    }
+}
+
+fn mode_switch(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>, compact: bool) {
+    egui::Frame::new()
+        .fill(tone(ui.ctx(), FIELD))
+        .inner_margin(3.)
+        .corner_radius(10.)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.;
+            ui.spacing_mut().button_padding.x = if compact { 5. } else { 11. };
+            for (mode, label) in [
+                (Mode::Manual, "Вручную"),
+                (Mode::Automatic, "Авто"),
+                (Mode::Backup, "Резерв"),
+            ] {
+                let active = s.config.mode == mode;
+                let button = egui::Button::new(
+                    RichText::new(tr(ui.ctx(), label))
+                        .size(if compact { 13. } else { 14. })
+                        .color(tone(ui.ctx(), if active { ACCENT } else { MUTED })),
+                )
+                .min_size(egui::vec2(if compact { 48. } else { 70. }, 30.))
+                .fill(tone(ui.ctx(), if active { ACTIVE_NAV } else { FIELD }))
+                .stroke(egui::Stroke::NONE);
+                if ui
+                    .add(button)
+                    .on_hover_text(tr(ui.ctx(), mode.label()))
+                    .clicked()
+                    && !active
+                {
+                    s.config.mode = mode;
+                    cmds.push(Command::Save);
+                }
+            }
+        });
+}
+
+fn summary(
+    ui: &mut egui::Ui,
+    s: &State,
+    selected: Option<&str>,
+    latency: Option<f64>,
+    connected: bool,
+    pending: bool,
+) {
+    let (status, color) = if pending {
+        ("Прокси Chrome не подтверждён", WARN)
+    } else if connected {
+        ("VPN подключён", GOOD)
+    } else if s.desired {
+        (s.status.as_str(), WARN)
+    } else if s.status.starts_with("Отключено") || s.status == "Ядро выбрано" {
+        ("VPN выключен", TEXT)
+    } else {
+        (s.status.as_str(), ERROR)
+    };
+    ui.spacing_mut().item_spacing.y = 4.;
+    let large = ui.available_width() > 215.;
+    ui.add(
+        egui::Label::new(
+            RichText::new(tr(ui.ctx(), status))
+                .size(if large && status.chars().count() < 22 {
+                    22.
+                } else {
+                    17.
+                })
+                .strong()
+                .color(tone(ui.ctx(), color)),
+        )
+        .wrap(),
+    );
+    let name = selected.unwrap_or_else(|| {
+        tr(
+            ui.ctx(),
+            if s.config.mode == Mode::Automatic {
+                "Автоматический выбор"
+            } else {
+                "Выбрать сервер"
+            },
+        )
+    });
+    ui.add(egui::Label::new(RichText::new(name).color(tone(ui.ctx(), MUTED)).size(14.)).truncate())
+        .on_hover_text(name);
+    if connected {
+        let elapsed = model::now().saturating_sub(s.last_switch.unwrap_or_else(model::now));
+        muted(
+            ui,
+            format!(
+                "{}   ·   {:02}:{:02}:{:02}",
+                ms(latency),
+                elapsed / 3600,
+                elapsed / 60 % 60,
+                elapsed % 60
+            ),
+        );
+    }
+}
+
+fn actions(ui: &mut egui::Ui, s: &State, cmds: &mut Vec<Command>, connected: bool) {
+    let width = ui.available_width();
+    ui.spacing_mut().item_spacing.y = 3.;
+    if s.desired {
+        let label = if s.current.is_some() {
+            "Отключить"
+        } else {
+            "Отменить"
+        };
+        if ui.add_sized([width, 40.], action(ui, label)).clicked() {
+            cmds.push(Command::Disconnect);
+        }
+        if connected && !s.config.settings.main_chrome {
+            let label = format!(
+                "{} {}",
+                tr(ui.ctx(), "Открыть"),
+                s.config.settings.browser.label()
+            );
+            if ui.link(label).clicked() {
+                cmds.push(Command::Chrome);
+            }
+        }
+    } else {
+        if ui
+            .add_enabled(
+                s.proxy_ready && can_connect(s),
+                action(ui, "Подключить").min_size(egui::vec2(width, 40.)),
+            )
+            .clicked()
+        {
+            cmds.push(connect_command(&s.config.settings));
+        }
+        let target = if s.config.settings.main_chrome {
+            tr(ui.ctx(), "Основной Chrome").to_owned()
+        } else {
+            format!(
+                "{} · {}",
+                s.config.settings.browser.label(),
+                tr(ui.ctx(), "отдельно")
+            )
+        };
+        muted(ui, target);
+    }
+}
+
+fn refresh_button(
+    ui: &mut egui::Ui,
+    s: &State,
+    cmds: &mut Vec<Command>,
+    source: Option<uuid::Uuid>,
+) {
+    if s.config.subscriptions.is_empty() {
+        return;
+    }
+    let label = if source.is_none() && s.config.subscriptions.len() > 1 {
+        "Обновить подписки"
+    } else {
+        "Обновить подписку"
+    };
+    if s.importing {
+        ui.spinner();
+    } else if design::secondary(ui, label).clicked() {
+        cmds.push(Command::UpdateSubscriptions(source));
+    }
+}
+
+fn empty(ui: &mut egui::Ui, s: &State, cmds: &mut Vec<Command>) -> Option<Page> {
+    let hidden = !s.config.servers.is_empty();
+    let (message, label, page) = if hidden {
+        (
+            "Все серверы скрыты фильтром LTE.",
+            "Открыть настройки",
+            Page::Settings,
+        )
+    } else {
+        (
+            "Добавьте подписку или ссылку на сервер, чтобы подключиться.",
+            "Добавить подписку",
+            Page::Subscriptions,
+        )
+    };
+    let mut next = None;
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() * 0.22).min(130.));
+        shield(ui, ACCENT, false, true);
+        ui.label(RichText::new(tr(ui.ctx(), "VPN выключен")).size(24.));
+        muted(ui, message);
+        if ui
+            .add_sized([ui.available_width().min(300.), 44.], action(ui, label))
+            .clicked()
+        {
+            next = Some(page);
+        }
+        refresh_button(ui, s, cmds, None);
+    });
+    next
+}
+
+fn extension_notice(ui: &mut egui::Ui, s: &State) -> Option<Page> {
+    if s.extension_status().is_none() {
+        muted(
+            ui,
+            "Откройте основной Chrome. Если расширение уже установлено, оно подключится само.",
+        );
+        if ui.link(tr(ui.ctx(), "Настроить Chrome")).clicked() {
+            return Some(Page::Settings);
+        }
+    } else {
+        muted(
+            ui,
+            "Проверьте режим в расширении Chrome и настройки других прокси.",
+        );
+    }
+    None
+}
+
+pub(super) fn show(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) -> Option<Page> {
+    if !s.desired && s.config.visible_servers().next().is_none() {
+        return empty(ui, s, cmds);
+    }
+    let mut next = None;
+    let compact = ui.available_width() < 550.;
+    let id = s.current.or_else(|| {
+        (s.config.mode != Mode::Automatic)
+            .then_some(s.config.primary)
+            .flatten()
+    });
+    let selected = s.config.visible_servers().find(|v| Some(v.id) == id);
+    let source = selected.and_then(|v| v.source);
+    let latency = s
+        .current
+        .and_then(|id| s.quality.get(&id))
+        .and_then(|q| q.current_ms);
+    let connected = s.desired && latency.is_some() && s.status != "Проверка соединения браузера…";
+    let pending = connected && s.config.settings.main_chrome && s.extension_status() != Some(true);
+    let mut details = egui::collapsing_header::CollapsingState::load_with_default_open(
+        ui.ctx(),
+        ui.make_persistent_id("connection-details"),
+        false,
+    );
+    let name = selected.map(|v| v.label().to_owned());
+    let panel = egui::Frame::new()
+        .fill(tone(ui.ctx(), SURFACE))
+        .stroke(egui::Stroke::new(1_f32, tone(ui.ctx(), BORDER)))
+        .corner_radius(16.)
+        .inner_margin(if compact { 10. } else { 16. });
+    panel.show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.spacing_mut().item_spacing = if compact {
+            egui::vec2(6., 6.)
+        } else {
+            egui::vec2(12., 12.)
+        };
+        ui.horizontal(|ui| {
+            if !compact {
+                let ink = if pending {
+                    WARN
+                } else if connected {
+                    GOOD
+                } else if s.desired {
+                    WARN
+                } else {
+                    ACCENT
+                };
+                shield(ui, ink, connected && !pending, false);
+            }
+            let right = if compact { 178. } else { 186. };
+            let left = ui.available_width() - right - ui.spacing().item_spacing.x;
+            ui.allocate_ui_with_layout(
+                egui::vec2(left, 64.),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(left);
+                    if !connected {
+                        ui.add_space(8.);
+                    }
+                    summary(ui, s, name.as_deref(), latency, connected, pending);
+                },
+            );
+            ui.allocate_ui_with_layout(
+                egui::vec2(right, 64.),
+                egui::Layout::top_down(egui::Align::Center),
+                |ui| {
+                    ui.set_width(right);
+                    actions(ui, s, cmds, connected);
+                },
+            );
+        });
+        if pending {
+            next = extension_notice(ui, s);
+        }
+        ui.horizontal(|ui| {
+            mode_switch(ui, s, cmds, compact);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().button_padding.x = if compact { 3. } else { 6. };
+                if design::secondary(
+                    ui,
+                    if !details.is_open() {
+                        "Подробности"
+                    } else if compact {
+                        "Скрыть"
+                    } else {
+                        "Скрыть подробности"
+                    },
+                )
+                .clicked()
+                {
+                    details.toggle(ui);
+                }
+                refresh_button(ui, s, cmds, source);
+            });
+        });
+    });
+    details.show_body_unindented(ui, |ui| {
+        if let Some(page) = technical_details(ui, s, cmds, id) {
+            next = Some(page);
+        }
+    });
+    if s.config.mode != Mode::Manual {
+        let total = s.config.visible_servers().count();
+        let count = s.config.visible_servers().filter(|v| v.auto).count();
+        ui.horizontal_wrapped(|ui| {
+            muted(
+                ui,
+                format!("{} {count} / {total}", tr(ui.ctx(), "Разрешено серверов")),
+            );
+            if count < total && ui.button(tr(ui.ctx(), "Разрешить все для авто")).clicked()
+            {
+                for profile in &mut s.config.servers {
+                    if s.config.settings.shows(profile) {
+                        profile.auto = true;
+                    }
+                }
+                cmds.push(Command::Save);
+            }
+        });
+        if s.config.mode == Mode::Backup && !can_connect(s) {
+            muted(ui, "Отметьте основной сервер в столбце «Авто».");
+        }
+    }
+    next
+}

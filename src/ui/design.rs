@@ -66,73 +66,173 @@ fn brand(ui: &mut egui::Ui) {
     ui.label(RichText::new("VLESS").size(17.).strong());
 }
 
+const PAGES: [Page; 6] = [
+    Page::Connection,
+    Page::Subscriptions,
+    Page::Applications,
+    Page::Sites,
+    Page::Settings,
+    Page::Journal,
+];
+
+fn icon(ui: &egui::Ui, page: Page, at: Pos2, color: Color32) {
+    let p = ui.painter();
+    let pt = |x, y| at + vec2(x, y);
+    let pen = Stroke::new(1.55_f32, color);
+    let line = |points: Vec<Pos2>| {
+        p.add(egui::Shape::line(points, pen));
+    };
+    match page {
+        Page::Connection => line(vec![
+            pt(-7., -1.),
+            pt(-7., 7.),
+            pt(-2., 7.),
+            pt(-2., 2.),
+            pt(2., 2.),
+            pt(2., 7.),
+            pt(7., 7.),
+            pt(7., -1.),
+            pt(0., -7.),
+            pt(-7., -1.),
+        ]),
+        Page::Applications => {
+            for x in [-4.5, 4.5] {
+                for y in [-4.5, 4.5] {
+                    p.rect_stroke(
+                        egui::Rect::from_center_size(pt(x, y), vec2(6., 6.)),
+                        1.,
+                        pen,
+                        egui::StrokeKind::Middle,
+                    );
+                }
+            }
+        }
+        Page::Subscriptions => {
+            line(vec![
+                pt(-8., -3.),
+                pt(0., -7.),
+                pt(8., -3.),
+                pt(0., 1.),
+                pt(-8., -3.),
+            ]);
+            for y in [0.5, 4.] {
+                line(vec![pt(-8., y), pt(0., y + 4.), pt(8., y)]);
+            }
+        }
+        Page::Sites => {
+            p.circle_stroke(at, 7.5, pen);
+            p.line_segment([pt(-7., 0.), pt(7., 0.)], pen);
+            p.add(egui::Shape::ellipse_stroke(at, vec2(3.2, 7.5), pen));
+        }
+        Page::Journal => line(vec![
+            pt(-9., 0.),
+            pt(-5., 0.),
+            pt(-2., -7.),
+            pt(2., 7.),
+            pt(5., 0.),
+            pt(9., 0.),
+        ]),
+        Page::Settings => {
+            for (x, y) in [(-3., -4.), (3., 4.)] {
+                p.line_segment([pt(-8., y), pt(x - 2., y)], pen);
+                p.circle_stroke(pt(x, y), 2.3, pen);
+                p.line_segment([pt(x + 2., y), pt(8., y)], pen);
+            }
+        }
+    }
+}
+
 pub(super) fn navigation(ctx: &egui::Context, lang: Language, current: &mut Page) {
-    egui::TopBottomPanel::top("navigation")
-        .frame(
-            egui::Frame::new()
-                .fill(tone(ctx, RAIL))
-                .inner_margin(egui::Margin::symmetric(16, 10)),
-        )
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let small = ui.available_width() < 620.;
-                ui.spacing_mut().item_spacing.x = if small { 2. } else { 7. };
-                if !small {
-                    brand(ui);
-                    ui.add_space(16.);
-                }
-                ui.spacing_mut().button_padding.x = if small { 7. } else { 12. };
-                for page in [
-                    Page::Connection,
-                    Page::Servers,
-                    Page::Subscriptions,
-                    Page::Settings,
-                ] {
-                    let active = page == *current;
-                    let label = if page == Page::Connection {
-                        tr(ctx, "Главная")
-                    } else {
-                        page.label(lang)
-                    };
-                    let tab = egui::Button::new(
-                        RichText::new(label).color(tone(ctx, if active { ACCENT } else { MUTED })),
-                    )
-                    .stroke(Stroke::NONE)
-                    .fill(if active {
-                        tone(ctx, ACTIVE_NAV)
-                    } else {
-                        Color32::TRANSPARENT
-                    });
-                    let r = ui.add(tab);
-                    if r.hovered() && !active {
-                        ui.painter().hline(
-                            r.rect.x_range().shrink(6.),
-                            r.rect.bottom(),
-                            Stroke::new(1_f32, tone(ctx, ACCENT)),
-                        );
-                    }
-                    if r.clicked() {
-                        *current = page;
-                    }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let more = [Page::Journal, Page::Sites, Page::Applications];
-                    let label = if more.contains(current) && !small {
-                        current.label(lang)
-                    } else {
-                        tr(ctx, "Ещё")
-                    };
-                    ui.menu_button(label, |ui| {
-                        for page in more {
-                            if ui
-                                .selectable_value(current, page, page.label(lang))
-                                .clicked()
-                            {
-                                ui.close_menu();
+    let frame = egui::Frame::new().fill(tone(ctx, RAIL));
+    if ctx.screen_rect().width() < 640. {
+        egui::TopBottomPanel::top("navigation-compact")
+            .default_height(66.)
+            .frame(frame.inner_margin(egui::Margin::symmetric(10, 6)))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = vec2(4., 2.);
+                ui.spacing_mut().interact_size.y = 26.;
+                let width = (ui.available_width() - 8.) / 3.;
+                for row in PAGES.chunks(3) {
+                    ui.horizontal(|ui| {
+                        for &page in row {
+                            let active = *current == page;
+                            let text = RichText::new(page.label(lang))
+                                .size(13.)
+                                .color(tone(ctx, if active { ACCENT } else { MUTED }));
+                            let button = egui::Button::new(text)
+                                .fill(if active {
+                                    tone(ctx, ACTIVE_NAV)
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .stroke(Stroke::NONE);
+                            if ui.add_sized([width, 26.], button).clicked() {
+                                *current = page;
                             }
                         }
                     });
+                }
+            });
+        return;
+    }
+    egui::SidePanel::left("sidebar")
+        .exact_width(156.)
+        .resizable(false)
+        .frame(frame.inner_margin(egui::Margin::symmetric(10, 16)))
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = vec2(8., 5.);
+            ui.horizontal(|ui| {
+                ui.add_space(10.);
+                brand(ui);
+            });
+            ui.add_space(20.);
+            for page in PAGES {
+                let active = *current == page;
+                let (r, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 40.), egui::Sense::click());
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::SelectableLabel,
+                        true,
+                        active,
+                        page.label(lang),
+                    )
                 });
+                let hover = response.hovered() || response.has_focus();
+                if active || hover {
+                    ui.painter().rect_filled(
+                        r,
+                        9.,
+                        tone(ctx, if active { ACTIVE_NAV } else { SURFACE }),
+                    );
+                }
+                let ink = tone(
+                    ctx,
+                    if active {
+                        ACCENT
+                    } else if hover {
+                        TEXT
+                    } else {
+                        MUTED
+                    },
+                );
+                icon(ui, page, r.left_center() + vec2(20., 0.), ink);
+                ui.painter().text(
+                    r.left_center() + vec2(39., 0.),
+                    egui::Align2::LEFT_CENTER,
+                    page.label(lang),
+                    egui::FontId::proportional(14.),
+                    ink,
+                );
+                if response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    *current = page;
+                }
+            }
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                muted(ui, concat!("VLESS  ", env!("CARGO_PKG_VERSION")));
             });
         });
 }
