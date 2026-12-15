@@ -6,6 +6,7 @@ use eframe::egui::{self, Color32, RichText};
 use tokio::sync::mpsc;
 use zeroize::Zeroize;
 
+mod chrome_setup;
 mod features;
 mod labels;
 
@@ -112,7 +113,7 @@ pub struct App {
     details: Option<uuid::Uuid>,
     notice: Option<&'static str>,
     rules: features::Rules,
-    chrome_setup: Option<anyhow::Result<std::path::PathBuf>>,
+    chrome_setup: chrome_setup::Setup,
 }
 
 impl App {
@@ -172,7 +173,7 @@ impl App {
             details: None,
             notice: None,
             rules: features::Rules::default(),
-            chrome_setup: None,
+            chrome_setup: Default::default(),
         }
     }
 
@@ -415,6 +416,7 @@ impl App {
         }
 
         let mut cmds = vec![];
+        self.chrome_setup.observe(&mut s, &mut cmds);
         self.navigation(ctx, &s);
         traffic_bar(ctx, &s.traffic, s.config.settings.language);
         egui::CentralPanel::default()
@@ -452,7 +454,11 @@ impl App {
                         Page::Applications => features::applications(ui, &mut s, &mut cmds),
                         Page::Sites => self.rules.show(ui, &mut s, &mut cmds),
                         Page::Subscriptions => self.subscriptions(ui, &mut s, &mut cmds),
-                        Page::Settings => settings(ui, &mut s, &mut cmds, &mut self.chrome_setup),
+                        Page::Settings => {
+                            if settings(ui, &mut s, &mut cmds, &mut self.chrome_setup) {
+                                self.page = Page::Connection;
+                            }
+                        }
                         Page::Journal => {
                             features::diagnostics(ui, &s, &mut cmds);
                             journal(ui, &s);
@@ -812,10 +818,12 @@ fn connection_controls(
                         ui,
                         "Проверьте режим в расширении Chrome и настройки других прокси.",
                     ),
-                    None => muted(
-                        ui,
-                        "Откройте основной Chrome и проверьте расширение в настройках клиента.",
-                    ),
+                    None => {
+                        muted(ui, "Откройте основной Chrome. Если расширение уже установлено, оно подключится само.");
+                        if ui.link(tr(ui.ctx(), "Настроить Chrome")).clicked() {
+                            destination = Some(Page::Settings);
+                        }
+                    }
                 }
             } else if connected {
                 let label = format!(
@@ -1630,15 +1638,11 @@ fn settings(
     ui: &mut egui::Ui,
     state: &mut State,
     cmds: &mut Vec<Command>,
-    setup: &mut Option<anyhow::Result<std::path::PathBuf>>,
-) {
-    let extension_status = state.extension_status();
+    setup: &mut chrome_setup::Setup,
+) -> bool {
+    ui.label(RichText::new(tr(ui.ctx(), "Настройки")).size(28.).strong());
+    let go_home = setup.show(ui, state, cmds);
     let c = &mut state.config.settings;
-    page_title(
-        ui,
-        "Настройки",
-        "Ядро, локальные порты и проверки соединения",
-    );
     card(ui, SURFACE, |ui| {
         if ui
             .checkbox(&mut c.hide_lte, tr(ui.ctx(), "Скрыть LTE"))
@@ -1646,67 +1650,7 @@ fn settings(
         {
             cmds.push(Command::Save);
         }
-        muted(ui,"Убирает LTE из списков, проверок и автовыбора. Текущее подключение через LTE прервётся.");
-    });
-    card(ui, SURFACE, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .button(tr(ui.ctx(), "Установить расширение Chrome"))
-                .clicked()
-            {
-                *setup = Some(crate::chrome::setup_main());
-                if matches!(setup, Some(Ok(_))) {
-                    c.main_chrome = true;
-                    cmds.push(Command::Save);
-                }
-            }
-            if ui
-                .checkbox(
-                    &mut c.main_chrome,
-                    tr(ui.ctx(), "Подключаться без отдельного окна"),
-                )
-                .changed()
-            {
-                cmds.push(Command::Save);
-            }
-        });
-        if let Some(Err(e)) = setup {
-            ui.colored_label(tone(ui.ctx(), ERROR), e.to_string());
-        }
-        if c.main_chrome && extension_status.is_some() {
-            muted(
-                ui,
-                "Расширение на связи. Прокси переключается вместе с VPN.",
-            );
-        } else if c.main_chrome && crate::native::store_id().is_some() {
-            muted(
-                ui,
-                "Подтвердите установку в Chrome Web Store. Оставьте основной Chrome открытым.",
-            );
-        } else if c.main_chrome {
-            muted(
-                ui,
-                "Расширение пока не опубликовано в магазине. Доступна ручная установка.",
-            );
-            muted(ui, "В chrome://extensions включите режим разработчика и нажмите «Загрузить распакованное расширение».");
-            if let Some(Ok(path)) = setup {
-                if ui
-                    .button(tr(ui.ctx(), "Скопировать путь к папке extension"))
-                    .clicked()
-                {
-                    ui.ctx().copy_text(path.display().to_string());
-                }
-            }
-            muted(
-                ui,
-                "Выберите распакованную папку extension. Затем управляйте VPN из приложения.",
-            );
-        } else {
-            muted(
-                ui,
-                "Используйте привычный профиль Chrome с уже открытыми аккаунтами.",
-            );
-        }
+        muted(ui, "Убирает LTE из списков, проверок и автовыбора. Текущее подключение через LTE прервётся.");
     });
     update_controls(ui, c, &mut state.updates, cmds);
     macro_rules! number {
@@ -1890,6 +1834,7 @@ fn settings(
     if ui.add(action(ui, "Сохранить настройки")).clicked() {
         cmds.push(Command::Save);
     }
+    go_home
 }
 
 fn journal(ui: &mut egui::Ui, s: &State) {
@@ -2045,7 +1990,8 @@ mod tests {
             .iter()
             .find_map(|s| match &s.shape {
                 egui::Shape::Text(t) if t.galley.text() == needle => {
-                    Some(t.galley.rect.translate(t.pos.to_vec2()))
+                    // Wrapped links include leading blank space in galley.rect.
+                    Some(t.galley.mesh_bounds.translate(t.pos.to_vec2()))
                 }
                 _ => None,
             })
@@ -2103,18 +2049,80 @@ mod tests {
     }
 
     #[test]
+    fn setup_waits_for_chrome_and_saves_once_without_an_extra_click() {
+        let size = egui::vec2(480., 440.);
+        let ctx = egui::Context::default();
+        let (mut app, mut rx) = home_fixture(&ctx, Mode::Manual, false);
+        app.page = Page::Settings;
+        let path = r"C:\Users\Имя пользователя\chrome-extension";
+        let initial = ctx.run(Default::default(), |ctx| {
+            app.chrome_setup.begin(ctx, Ok(Some(path.into())))
+        });
+        assert!(initial
+            .platform_output
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd,egui::OutputCommand::CopyText(text) if text==path)));
+        let waiting = home_frame(&mut app, &ctx, size, vec![]);
+        text_rect(&waiting, "Путь к папке скопирован");
+        text_rect(&waiting, "В поле «Папка» нажмите Ctrl+V и «Выбор папки».");
+        assert!(text_rect(&waiting, "Отменить").bottom() < size.y);
+        assert!(rx.try_recv().is_err());
+        {
+            let mut s = app.state.lock().unwrap();
+            assert!(!s.config.settings.main_chrome);
+            crate::native::apply(&mut s, crate::native::Request::Sync { applied_port: None });
+        }
+        let ready = home_frame(&mut app, &ctx, size, vec![]);
+        text_rect(&ready, "Готово. Расширение на связи.");
+        assert!(matches!(rx.try_recv(), Ok(Command::Save)));
+        assert!(app.state.lock().unwrap().config.settings.main_chrome);
+        click(&mut app, &ctx, size, text_rect(&ready, "К подключению"));
+        assert!(app.page == Page::Connection);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn cancelled_or_failed_setup_keeps_the_separate_browser() {
+        let size = egui::vec2(820., 628.);
+        let ctx = egui::Context::default();
+        let (mut app, mut rx) = home_fixture(&ctx, Mode::Manual, false);
+        app.page = Page::Settings;
+        app.chrome_setup
+            .begin(&ctx, Err(anyhow::anyhow!("Google Chrome не найден")));
+        let failed = home_frame(&mut app, &ctx, size, vec![]);
+        text_rect(&failed, "Google Chrome не найден");
+        app.chrome_setup = chrome_setup::Setup::Waiting {
+            folder: Some("folder".into()),
+            started: std::time::Instant::now() - std::time::Duration::from_secs(20),
+        };
+        let _ = home_frame(&mut app, &ctx, size, vec![]);
+        let delayed = home_frame(&mut app, &ctx, size, vec![]);
+        text_rect(&delayed, "Открыть страницу ещё раз");
+        click(&mut app, &ctx, size, text_rect(&delayed, "Отменить"));
+        assert!(matches!(app.chrome_setup, chrome_setup::Setup::Idle));
+        app.state.lock().unwrap().extension_seen = Some((std::time::Instant::now(), false));
+        let again = home_frame(&mut app, &ctx, size, vec![]);
+        text_rect(&again, "Использовать основной Chrome");
+        assert!(!app.state.lock().unwrap().config.settings.main_chrome);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
     fn main_profile_uses_connect_without_opening_a_window() {
         let size = egui::vec2(820., 628.);
         let ctx = egui::Context::default();
         let (mut app, mut rx) = home_fixture(&ctx, Mode::Manual, false);
         app.page = Page::Settings;
         let settings = home_frame(&mut app, &ctx, size, vec![]);
-        text_rect(&settings, "Установить расширение Chrome");
+        text_rect(&settings, "Настроить Chrome");
+        app.state.lock().unwrap().extension_seen = Some((std::time::Instant::now(), false));
+        let linked = home_frame(&mut app, &ctx, size, vec![]);
         click(
             &mut app,
             &ctx,
             size,
-            text_rect(&settings, "Подключаться без отдельного окна"),
+            text_rect(&linked, "Использовать основной Chrome"),
         );
         assert!(matches!(rx.try_recv(), Ok(Command::Save)));
         app.page = Page::Connection;

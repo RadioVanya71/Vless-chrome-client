@@ -11,7 +11,13 @@ fn start() -> anyhow::Result<()> {
         .open(dir.join("instance.lock"))?;
     fs2::FileExt::try_lock_exclusive(&lock)
         .map_err(|_| anyhow::anyhow!("Другой экземпляр клиента уже запущен"))?;
-    let state = Arc::new(Mutex::new(State::new(config::load(&dir)?)));
+    let mut initial = State::new(config::load(&dir)?);
+    if initial.config.settings.main_chrome
+        && vless_chrome_client::chrome::refresh_main(&dir).is_err()
+    {
+        initial.event("Откройте настройки и повторите настройку Chrome");
+    }
+    let state = Arc::new(Mutex::new(initial));
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;

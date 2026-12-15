@@ -190,39 +190,108 @@ fn install_page(id: Option<&str>) -> String {
     )
 }
 
-/// Chrome always asks the user to confirm installation. Register the bridge
-/// for this account before opening the store, without editing profile files.
-pub(crate) fn setup_main() -> Result<PathBuf> {
-    let exe = std::env::current_exe()?;
-    let root = exe
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("Папка приложения недоступна"))?;
-    let manifest = native_manifest(root)?;
-    let dest = crate::config::data_dir()?.join(format!("{}.json", crate::native::HOST));
-    std::fs::write(&dest, serde_json::to_vec_pretty(&manifest)?)?;
-    register(&dest)?;
-    let chrome =
-        discover(&Settings::default()).ok_or_else(|| anyhow::anyhow!("Google Chrome не найден"))?;
-    Command::new(chrome)
-        .arg(install_page(crate::native::store_id()))
-        .spawn()
-        .map_err(|_| anyhow::anyhow!("Не удалось открыть Google Chrome"))?;
-    Ok(root.join("extension"))
+// Keep Chrome's unpacked folder independent of the versioned download.
+// Only ship the known extension assets. No browser profile files are touched.
+const EXTENSION_FILES: &[(&str, &[u8])] = &[
+    ("popup.css", include_bytes!("../extension/popup.css")),
+    ("popup.js", include_bytes!("../extension/popup.js")),
+    ("popup.html", include_bytes!("../extension/popup.html")),
+    (
+        "background.js",
+        include_bytes!("../extension/background.js"),
+    ),
+    ("icon16.png", include_bytes!("../extension/icon16.png")),
+    ("icon32.png", include_bytes!("../extension/icon32.png")),
+    ("icon48.png", include_bytes!("../extension/icon48.png")),
+    ("icon128.png", include_bytes!("../extension/icon128.png")),
+    (
+        "manifest.json",
+        include_bytes!("../extension/manifest.json"),
+    ),
+];
+
+fn write_changed(path: &Path, contents: &[u8]) -> Result<()> {
+    if std::fs::read(path).is_ok_and(|bytes| bytes == contents) {
+        return Ok(());
+    }
+    let temp = path.with_file_name(format!(".{}.tmp", uuid::Uuid::new_v4()));
+    std::fs::write(&temp, contents)?;
+    if let Err(error) = crate::config::atomic_replace(&temp, path) {
+        let _ = std::fs::remove_file(temp);
+        return Err(error);
+    }
+    Ok(())
 }
 
-fn native_manifest(root: &Path) -> Result<serde_json::Value> {
+fn prepare_extension(dir: &Path) -> Result<PathBuf> {
+    let folder = dir.join("chrome-extension");
+    std::fs::create_dir_all(&folder)?;
+    for (name, bytes) in EXTENSION_FILES {
+        write_changed(&folder.join(name), bytes)?;
+    }
+    Ok(folder)
+}
+
+fn bridge_path(dir: &Path) -> PathBuf {
+    dir.join(format!("{}.json", crate::native::HOST))
+}
+
+fn write_bridge(root: &Path, dir: &Path) -> Result<PathBuf> {
     let path = root.join("vless-native-host.exe");
     ensure!(
-        path.is_file() && root.join("extension/manifest.json").is_file(),
-        "Распакуйте всю папку приложения вместе с расширением"
+        path.is_file(),
+        "Распакуйте архив целиком. Рядом с клиентом нужен vless-native-host.exe."
     );
-    Ok(serde_json::json!({
-        "name": crate::native::HOST,
-        "type":"stdio",
-        "path":path,
+    let dest = bridge_path(dir);
+    let manifest = serde_json::json!({
+        "name":crate::native::HOST, "type":"stdio", "path":path,
         "description":"VLESS Chrome Client",
         "allowed_origins":[crate::native::extension_origin()]
-    }))
+    });
+    write_changed(&dest, &serde_json::to_vec_pretty(&manifest)?)?;
+    Ok(dest)
+}
+
+fn client_root() -> Result<PathBuf> {
+    Ok(std::env::current_exe()?
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Папка приложения недоступна"))?
+        .to_owned())
+}
+
+// A portable update may move the host. Refresh only a previously registered
+// manifest and never recreate a registration removed by the user.
+pub fn refresh_main(dir: &Path) -> Result<()> {
+    if bridge_path(dir).is_file() {
+        write_bridge(&client_root()?, dir)?;
+        if crate::native::store_id().is_none()
+            && dir.join("chrome-extension/manifest.json").is_file()
+        {
+            prepare_extension(dir)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn setup_main() -> Result<Option<PathBuf>> {
+    let chrome =
+        discover(&Settings::default()).ok_or_else(|| anyhow::anyhow!("Google Chrome не найден"))?;
+    let dir = crate::config::data_dir()?;
+    let store = crate::native::store_id();
+    let dest = write_bridge(&client_root()?, &dir)?;
+    let folder = if store.is_none() {
+        Some(prepare_extension(&dir).map_err(|_| {
+            anyhow::anyhow!("Не удалось подготовить папку расширения. Проверьте права на запись.")
+        })?)
+    } else {
+        None
+    };
+    register(&dest)?;
+    Command::new(chrome)
+        .arg(install_page(store))
+        .spawn()
+        .map_err(|_| anyhow::anyhow!("Не удалось открыть Google Chrome"))?;
+    Ok(folder)
 }
 
 #[cfg(windows)]
@@ -254,20 +323,43 @@ fn register(_: &Path) -> Result<()> {
 }
 
 #[test]
-fn setup_checks_companions_and_only_allows_the_bundled_extension() {
+fn setup_keeps_the_extension_when_the_client_moves() {
     let dir = std::env::temp_dir().join(format!("Chrome тест {}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(dir.join("extension")).unwrap();
-    assert!(native_manifest(&dir).is_err());
-    let host = dir.join("vless-native-host.exe");
-    std::fs::write(&host, []).unwrap();
-    assert!(native_manifest(&dir).is_err());
-    std::fs::write(dir.join("extension/manifest.json"), []).unwrap();
-    let m = native_manifest(&dir).unwrap();
-    assert_eq!(m["path"], host.to_str().unwrap());
-    assert_eq!(
-        m["allowed_origins"],
-        serde_json::json!([crate::native::extension_origin()])
-    );
+    let app = dir.join("app");
+    let new_app = dir.join("app2");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::create_dir_all(&new_app).unwrap();
+    assert!(write_bridge(&app, &dir).is_err());
+    let folder = prepare_extension(&dir).unwrap();
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(folder.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+    for entry in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("extension")).unwrap()
+    {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file()
+            && !entry.file_name().to_string_lossy().starts_with('.')
+        {
+            assert_eq!(
+                std::fs::read(folder.join(entry.file_name())).unwrap(),
+                std::fs::read(entry.path()).unwrap()
+            );
+        }
+    }
+    std::fs::remove_file(folder.join("background.js")).unwrap();
+    for root in [&app, &new_app] {
+        let host = root.join("vless-native-host.exe");
+        std::fs::write(&host, []).unwrap();
+        let file = write_bridge(root, &dir).unwrap();
+        let m: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(m["path"], host.to_str().unwrap());
+        assert_eq!(
+            m["allowed_origins"],
+            serde_json::json!([crate::native::extension_origin()])
+        );
+        assert_eq!(prepare_extension(&dir).unwrap(), folder);
+        assert!(folder.join("background.js").is_file());
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
