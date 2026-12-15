@@ -1,5 +1,10 @@
 pub(super) fn english(text: &str) -> &str {
     match text {
+        "Главная" => "Home",
+        "Дополнительные настройки" => "Advanced settings",
+        "Очистить поиск" => "Clear search",
+        "Поиск сервера" => "Find a server",
+        "Серверы не найдены" => "No servers found",
         "Подключение" => "Connection",
         "Ещё" => "More",
         "VPN подключён" => "VPN connected",
@@ -154,7 +159,7 @@ pub(super) fn english(text: &str) -> &str {
         "Новые порты вступят в силу после перезапуска клиента." => "Restart the client to apply new ports.",
         "Автопереключение" => "Automatic failover",
         "Порог задержки, мс" => "Latency threshold (ms)",
-        "Интервал проверки, с" => "Probe interval (s)",
+        "Интервал проверки пинга, с" => "Latency check interval (s)",
         "Плохих проверок подряд" => "Consecutive failed checks",
         "Интервал переключений, с" => "Switch interval (s)",
         "Минимальное улучшение, %" => "Minimum improvement (%)",
