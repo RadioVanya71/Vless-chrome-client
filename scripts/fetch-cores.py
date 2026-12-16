@@ -5,21 +5,22 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import urllib.request
 import zipfile
 
 XRAY = "v26.11.9"
-SING_BOX = "v1.14.8"
-SING_NAME = "sing-box-1.14.8"
+SING_BOX = "v1.14.9"
+SING_NAME = "sing-box-1.14.9"
 ASSETS = {
     "windows": (
         ("XTLS/Xray-core", XRAY, "Xray-windows-64.zip",
          "1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d",
          {"xray.exe": "xray.exe", "LICENSE": "LICENSE-Xray.txt"}),
         ("SagerNet/sing-box", SING_BOX, f"{SING_NAME}-windows-amd64.zip",
-         "2d92eebbfe43cba7830eabac506309a97bf7ba6b2e8ba54543dc49baf3fb84f6",
+         "51fe912f6b357aca1863a747e9e521603c922fdc1557eecbef5f1271186c76f1",
          {f"{SING_NAME}-windows-amd64/sing-box.exe": "sing-box.exe",
           f"{SING_NAME}-windows-amd64/LICENSE": "LICENSE-sing-box.txt"}),
     ),
@@ -28,15 +29,14 @@ ASSETS = {
          "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82",
          {"xray": "xray", "LICENSE": "LICENSE-Xray.txt"}),
         ("SagerNet/sing-box", SING_BOX, f"{SING_NAME}-linux-amd64.tar.gz",
-         "6e8f1df4be5a483351e55a2e6ab24e21b7a2c804d2d787a7899c7a969ee9f9b7",
+         "24cadd90f6907ea0c5786a7dd61a3bfc1aa6b6fd0c4455fcf8737b57f6018f33",
          {f"{SING_NAME}-linux-amd64/sing-box": "sing-box",
           f"{SING_NAME}-linux-amd64/LICENSE": "LICENSE-sing-box.txt"}),
     ),
 }
 
+SING_COMMIT = "45705f2fd5aaece9b64ee55802b5ec04e658c6a0"
 SOURCES = (
-    ("SagerNet/sing-box", SING_BOX, f"sing-box-{SING_BOX}-source.tar.gz",
-     "253d963ad2a3faca734a0fdb83eaa4fcb56b904617f2da40a52a1b05123a03b2"),
     ("XTLS/Xray-core", XRAY, f"Xray-core-{XRAY}-source.tar.gz",
      "d5a47bed1b85e1cdfe3cb2f88a02e2db7144f0f8bee541d20b84fafa8fdf6c8d"),
 )
@@ -83,6 +83,22 @@ def unpack(archive, files, destination, temporary):
             target.chmod(0o755)
 
 
+def bundle_sing_source(temp, sources):
+    """Archive the pinned upstream tree without executing source or build scripts."""
+    repo = temp / "sing-source.git"
+    subprocess.run(["git", "init", "--bare", "--quiet", repo], check=True)
+    git = ["git", "-C", repo]
+    subprocess.run([*git, "fetch", "--depth=1", "--no-tags",
+                    "https://github.com/SagerNet/sing-box.git", f"refs/tags/{SING_BOX}"],
+                   check=True, timeout=150)
+    commit = subprocess.check_output([*git, "rev-parse", "FETCH_HEAD^{commit}"], text=True).strip()
+    if commit != SING_COMMIT:
+        raise ValueError("Unexpected sing-box source commit")
+    target = (sources / f"sing-box-{SING_BOX}-source.tar.gz").resolve()
+    subprocess.run([*git, "archive", "--format=tar.gz", f"--prefix={SING_NAME}/",
+                    "-o", target, SING_COMMIT], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", choices=ASSETS, required=True)
@@ -100,6 +116,7 @@ def main():
         if args.include_source:
             sources = args.destination / "core-sources"
             sources.mkdir(exist_ok=True)
+            bundle_sing_source(temp, sources)
             for repository, tag, name, checksum in SOURCES:
                 url = f"https://codeload.github.com/{repository}/tar.gz/refs/tags/{tag}"
                 archive = verified(url, name, checksum, args.archive_cache, temp)

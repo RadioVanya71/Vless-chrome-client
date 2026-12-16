@@ -2,6 +2,7 @@
 """Assemble the portable Windows x64 archive from built executables."""
 import argparse
 import hashlib
+import json
 import os
 import re
 from pathlib import Path
@@ -27,6 +28,23 @@ def package_licenses(source, destination):
             notices.setdefault(data, []).append(path.relative_to(source).as_posix())
     if not notices:
         raise ValueError("Missing dependency licenses")
+
+    # Include the dependency notices from the exact versions Cargo resolved.
+    metadata = json.loads(subprocess.check_output([
+        "cargo", "metadata", "--locked", "--format-version", "1",
+        "--filter-platform", "x86_64-pc-windows-msvc",
+    ], cwd=ROOT))
+    for package in metadata["packages"]:
+        if package["name"] not in {"serde", "serde_core", "serde_derive", "serde_json", "zmij",
+                                   "url", "form_urlencoded", "percent-encoding"}:
+            continue
+        folder = Path(package["manifest_path"]).parent
+        for path in sorted(folder.glob("LICENSE*")):
+            if path.is_file():
+                label = f"{folder.name}/{path.name}"
+                labels = notices.setdefault(path.read_bytes(), [])
+                if label not in labels:
+                    labels.append(label)
 
     with (destination / "RUST-NOTICES.txt").open("wb") as out:
         for data, paths in notices.items():

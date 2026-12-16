@@ -114,7 +114,7 @@ section { height: 100% }
 #consent { padding-bottom: 5px }
 #consent .sub { font-size: 12px }
 #servers { flex: 1; border-radius: 13px; overscroll-behavior: contain; scroll-padding: 6px; background: #121b2a; padding: 3px }
-.server { display: flex; align-items: center; padding: 0 10px; height: 43px; border-radius: 10px; gap: 10px }
+.server { display: flex; align-items: center; padding: 0 10px; height: 38px; border-radius: 10px; gap: 10px }
 .server button { text-align: left; font-size: 14px; padding: 0; border: 0; background: transparent !important; height: 100% }
 .server button:disabled { opacity: 1 }
 .server:hover { background: var(--tile) }

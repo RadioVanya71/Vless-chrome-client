@@ -3,7 +3,7 @@
 The portable ZIP ships the original MIT Rust client and two unmodified upstream network cores. They are separate processes configured via stdin. The ZIP includes the upstream notices and the pinned source archives in `core-sources/`. Go and other embedded dependencies retain their own licenses.
 
 - Xray-core 26.11.9, MPL-2.0. [Source and license](https://github.com/XTLS/Xray-core/tree/v26.11.9)
-- sing-box 1.14.8, GPL-3.0-or-later. The full GPL text is included in `licenses/GPL-3.0.txt`. [Source and license](https://github.com/SagerNet/sing-box/tree/v1.14.8)
+- sing-box 1.14.9, GPL-3.0-or-later. The full GPL text is included in `licenses/GPL-3.0.txt`. [Source and license](https://github.com/SagerNet/sing-box/tree/v1.14.9)
 
 - GitHub CLI 2.107.0, MIT. The update verifier ships with its license and the Sigstore trust roots in `verifier/`. [Source and license](https://github.com/cli/cli/tree/v2.107.0)
 
@@ -91,7 +91,7 @@ This inventory comes from Cargo.lock/metadata and includes target-specific/build
 | foreign-types | 0.5.0 | MIT/Apache-2.0 | [source](https://crates.io/crates/foreign-types/0.5.0) |
 | foreign-types-macros | 0.2.4 | MIT/Apache-2.0 | [source](https://crates.io/crates/foreign-types-macros/0.2.4) |
 | foreign-types-shared | 0.3.1 | MIT/Apache-2.0 | [source](https://crates.io/crates/foreign-types-shared/0.3.1) |
-| form_urlencoded | 1.2.2 | MIT OR Apache-2.0 | [source](https://crates.io/crates/form_urlencoded/1.2.2) |
+| form_urlencoded | 1.2.3 | MIT OR Apache-2.0 | [source](https://crates.io/crates/form_urlencoded/1.2.3) |
 | fs2 | 0.4.3 | MIT/Apache-2.0 | [source](https://crates.io/crates/fs2/0.4.3) |
 | futures-channel | 0.3.34 | MIT OR Apache-2.0 | [source](https://crates.io/crates/futures-channel/0.3.34) |
 | futures-core | 0.3.34 | MIT OR Apache-2.0 | [source](https://crates.io/crates/futures-core/0.3.34) |
@@ -214,7 +214,7 @@ This inventory comes from Cargo.lock/metadata and includes target-specific/build
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 | [source](https://crates.io/crates/parking_lot/0.12.5) |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 | [source](https://crates.io/crates/parking_lot_core/0.9.12) |
 | paste | 1.0.15 | MIT OR Apache-2.0 | [source](https://crates.io/crates/paste/1.0.15) |
-| percent-encoding | 2.3.1 | MIT OR Apache-2.0 | [source](https://crates.io/crates/percent-encoding/2.3.1) |
+| percent-encoding | 2.3.2 | MIT OR Apache-2.0 | [source](https://crates.io/crates/percent-encoding/2.3.2) |
 | pin-project | 1.1.13 | Apache-2.0 OR MIT | [source](https://crates.io/crates/pin-project/1.1.13) |
 | pin-project-internal | 1.1.13 | Apache-2.0 OR MIT | [source](https://crates.io/crates/pin-project-internal/1.1.13) |
 | pin-project-lite | 0.2.17 | Apache-2.0 OR MIT | [source](https://crates.io/crates/pin-project-lite/0.2.17) |
@@ -262,9 +262,10 @@ This inventory comes from Cargo.lock/metadata and includes target-specific/build
 | scoped-tls | 1.0.1 | MIT/Apache-2.0 | [source](https://crates.io/crates/scoped-tls/1.0.1) |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 | [source](https://crates.io/crates/scopeguard/1.2.0) |
 | semver | 1.0.28 | MIT OR Apache-2.0 | [source](https://crates.io/crates/semver/1.0.28) |
-| serde | 1.0.217 | MIT OR Apache-2.0 | [source](https://crates.io/crates/serde/1.0.217) |
-| serde_derive | 1.0.217 | MIT OR Apache-2.0 | [source](https://crates.io/crates/serde_derive/1.0.217) |
-| serde_json | 1.0.138 | MIT OR Apache-2.0 | [source](https://crates.io/crates/serde_json/1.0.138) |
+| serde | 1.0.228 | MIT OR Apache-2.0 | [source](https://crates.io/crates/serde/1.0.228) |
+| serde_core | 1.0.228 | MIT OR Apache-2.0 | [source](https://crates.io/crates/serde_core/1.0.228) |
+| serde_derive | 1.0.228 | MIT OR Apache-2.0 | [source](https://crates.io/crates/serde_derive/1.0.228) |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 | [source](https://crates.io/crates/serde_json/1.0.157) |
 | serde_urlencoded | 0.7.1 | MIT/Apache-2.0 | [source](https://crates.io/crates/serde_urlencoded/0.7.1) |
 | shlex | 2.0.1 | MIT OR Apache-2.0 | [source](https://crates.io/crates/shlex/2.0.1) |
 | signal-hook-registry | 1.4.8 | MIT OR Apache-2.0 | [source](https://crates.io/crates/signal-hook-registry/1.4.8) |
@@ -319,7 +320,7 @@ This inventory comes from Cargo.lock/metadata and includes target-specific/build
 | unicode-width | 0.1.14 | MIT OR Apache-2.0 | [source](https://crates.io/crates/unicode-width/0.1.14) |
 | unicode-xid | 0.2.6 | MIT OR Apache-2.0 | [source](https://crates.io/crates/unicode-xid/0.2.6) |
 | untrusted | 0.9.0 | ISC | [source](https://crates.io/crates/untrusted/0.9.0) |
-| url | 2.5.4 | MIT OR Apache-2.0 | [source](https://crates.io/crates/url/2.5.4) |
+| url | 2.5.9 | MIT OR Apache-2.0 | [source](https://crates.io/crates/url/2.5.9) |
 | utf8_iter | 1.1.0 | Apache-2.0 OR MIT | [source](https://crates.io/crates/utf8_iter/1.1.0) |
 | utf_types | 1.0.0 | Apache-2.0 OR MIT | [source](https://crates.io/crates/utf_types/1.0.0) |
 | uuid | 1.12.1 | Apache-2.0 OR MIT | [source](https://crates.io/crates/uuid/1.12.1) |
@@ -403,5 +404,6 @@ This inventory comes from Cargo.lock/metadata and includes target-specific/build
 | zerovec | 0.11.9 | Unicode-3.0 | [source](https://crates.io/crates/zerovec/0.11.9) |
 | zerovec-derive | 0.11.7 | Unicode-3.0 | [source](https://crates.io/crates/zerovec-derive/0.11.7) |
 | zlib-rs | 0.6.8 | Zlib | [source](https://crates.io/crates/zlib-rs/0.6.8) |
+| zmij | 1.0.23 | MIT | [source](https://crates.io/crates/zmij/1.0.23) |
 | zune-core | 0.5.3 | MIT OR Apache-2.0 OR Zlib | [source](https://crates.io/crates/zune-core/0.5.3) |
 | zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib | [source](https://crates.io/crates/zune-jpeg/0.5.15) |

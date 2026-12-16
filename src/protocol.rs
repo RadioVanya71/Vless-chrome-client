@@ -19,7 +19,7 @@ use tokio::{
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 pub const XRAY_VERSION: &str = "26.11.9";
-pub const SING_BOX_VERSION: &str = "1.14.8";
+pub const SING_BOX_VERSION: &str = "1.14.9";
 pub(crate) const TLS_CERTIFICATE_ERROR: &str = "TLS до сервера: ошибка проверки сертификата";
 pub(crate) const REALITY_AUTH_ERROR: &str = "REALITY: сервер не подтвердил подлинность";
 pub(crate) const REALITY_FINGERPRINT_ERROR: &str = "REALITY: отпечаток TLS не принят";
