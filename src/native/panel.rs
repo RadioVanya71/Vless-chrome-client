@@ -26,6 +26,8 @@ pub(super) struct Dashboard {
     notice: Option<String>,
     servers: Vec<Profile>,
     subscriptions: Vec<Source>,
+    selected_subscription: Option<Uuid>,
+    source_choice: bool,
 }
 
 #[derive(Serialize)]
@@ -43,6 +45,7 @@ struct Source {
     id: Uuid,
     name: String,
     updated: u64,
+    count: usize,
 }
 
 fn label(value: &str) -> String {
@@ -77,6 +80,7 @@ fn snapshot(s: &State, ready: bool) -> Dashboard {
             id: sub.id,
             name: label(&sub.name),
             updated: sub.last_success,
+            count: s.config.source_count(sub.id),
         })
         .collect();
     let notice = if s.importing {
@@ -119,6 +123,8 @@ fn snapshot(s: &State, ready: bool) -> Dashboard {
         notice,
         servers,
         subscriptions,
+        selected_subscription: s.config.selected_subscription,
+        source_choice: s.config.has_source_choice(),
     }
 }
 
@@ -159,6 +165,20 @@ pub(crate) fn dispatch(
             }
             s.refresh_feedback = None;
             Some(Command::Import(text))
+        }
+        Request::SelectSubscription { id } => {
+            if let Err(message) = s.edit_subscription(id, false) {
+                return reject(message);
+            }
+            save = true;
+            None
+        }
+        Request::DeleteSubscription { id } => {
+            if let Err(message) = s.edit_subscription(Some(id), true) {
+                return reject(message);
+            }
+            save = true;
+            None
         }
         Request::Refresh { id } => {
             if s.importing {
@@ -244,7 +264,12 @@ pub(crate) fn dispatch(
                 }
             }
             for p in &mut s.config.servers {
-                if s.config.settings.shows(p) && id.is_none_or(|id| p.id == id) {
+                if s.config
+                    .selected_subscription
+                    .is_none_or(|id| p.source == Some(id))
+                    && s.config.settings.shows(p)
+                    && id.is_none_or(|id| p.id == id)
+                {
                     save |= p.auto != enabled;
                     p.auto = enabled;
                 }
@@ -290,6 +315,70 @@ mod tests {
         let mut s = State::new(config);
         s.proxy_ready = true;
         s
+    }
+
+    #[test]
+    fn subscription_selection_scopes_bulk_auto_and_deletion_clears_only_owned_records() {
+        let mut s = session();
+        let first = s.config.subscriptions[0].id;
+        let mut second = s.config.subscriptions[0].clone();
+        second.id = Uuid::new_v4();
+        second.url = "https://second.test/secret".into();
+        let id = second.id;
+        s.config.subscriptions.push(second);
+        s.config.servers[0].source = Some(first);
+        let mut other = s.config.servers[0].clone();
+        other.id = Uuid::new_v4();
+        other.source = Some(id);
+        let server = other.id;
+        s.config.servers.push(other);
+        let mut local = s.config.servers[0].clone();
+        local.source = None;
+        local.id = Uuid::new_v4();
+        s.config.servers.push(local);
+        assert!(dispatch(&mut s, Request::SelectSubscription { id: Some(id) }, true).1);
+        assert_eq!(s.config.primary, Some(server));
+        assert_eq!(snapshot(&s, true).servers.len(), 1);
+        assert!(
+            dispatch(
+                &mut s,
+                Request::SetAuto {
+                    id: None,
+                    enabled: true
+                },
+                true
+            )
+            .1
+        );
+        assert_eq!(s.config.servers.iter().filter(|v| v.auto).count(), 1);
+        let saved: Config =
+            serde_json::from_slice(&serde_json::to_vec(&s.config).unwrap()).unwrap();
+        assert_eq!(saved.selected_subscription, Some(id));
+        s.quality.entry(server).or_default();
+        s.config.verified.entry(server).or_default();
+        s.importing = true;
+        assert!(dispatch(&mut s, Request::DeleteSubscription { id }, true)
+            .0
+            .error
+            .is_some());
+        s.importing = false;
+        s.desired = true;
+        assert!(dispatch(&mut s, Request::DeleteSubscription { id }, true)
+            .0
+            .error
+            .is_some());
+        s.desired = false;
+        assert!(dispatch(&mut s, Request::DeleteSubscription { id }, true).1);
+        assert!(!s.quality.contains_key(&server));
+        assert!(!s.config.verified.contains_key(&server));
+        assert_eq!(s.config.visible_servers().count(), 2);
+        assert!(s.config.selected_subscription.is_none());
+        assert_eq!(s.config.subscriptions.len(), 1);
+        assert!(s.config.visible_servers().any(|v| v.source.is_none()));
+        assert!(dispatch(&mut s, Request::DeleteSubscription { id }, true)
+            .0
+            .error
+            .is_some());
     }
 
     #[test]

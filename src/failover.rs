@@ -362,7 +362,14 @@ pub(crate) async fn run_with_browser(
         }
     }
     let mut providers = health::compatibility::Providers::default();
-    let mut previous_hide_lte = state.lock().unwrap().config.settings.hide_lte;
+    let visibility = |cfg: &model::Config| {
+        (
+            cfg.settings.hide_lte,
+            cfg.selected_subscription,
+            cfg.subscriptions.len(),
+        )
+    };
+    let mut previous_visibility = visibility(&state.lock().unwrap().config);
     let mut previous_probe = {
         let s = state.lock().unwrap();
         (
@@ -695,8 +702,8 @@ pub(crate) async fn run_with_browser(
             importer = update(&state, due);
         }
         let mut cfg = state.lock().unwrap().config.clone();
-        if previous_hide_lte != cfg.settings.hide_lte {
-            previous_hide_lte = cfg.settings.hide_lte;
+        if previous_visibility != visibility(&cfg) {
+            previous_visibility = visibility(&cfg);
             // Drop old results and any queued probes, then rebuild the batch
             // against the new visibility rules without touching saved opt-ins.
             abort(&mut round);
@@ -1098,7 +1105,7 @@ pub(crate) async fn run_with_browser(
                 let mut s = state.lock().unwrap();
                 if s.desired
                     && s.current == Some(server.id)
-                    && s.config.settings.shows(server)
+                    && s.config.shows(server)
                     && (s.config.mode != Mode::Manual || s.config.primary == Some(server.id))
                     && core.alive()
                 {

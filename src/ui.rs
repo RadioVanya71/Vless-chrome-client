@@ -113,6 +113,8 @@ pub struct App {
     input: String,
     reveal: bool,
     awaiting_import: bool,
+    confirming: Option<(uuid::Uuid, usize)>,
+    previous_source: Option<uuid::Uuid>,
     sort: Sort,
     search: String,
     details: Option<uuid::Uuid>,
@@ -135,6 +137,8 @@ impl App {
             input: String::new(),
             reveal: false,
             awaiting_import: false,
+            confirming: None,
+            previous_source: None,
             sort: Sort::Name,
             search: String::new(),
             details: None,
@@ -149,6 +153,7 @@ impl App {
         let old = self.page;
         design::navigation(ctx, lang, &mut self.page);
         if old != self.page {
+            self.confirming = None;
             self.notice = None;
         }
     }
@@ -258,18 +263,35 @@ impl App {
                 cmds.push(Command::UpdateSubscriptions(None));
             }
         });
-        for sub in &mut s.config.subscriptions {
+        source_picker(ui, s, cmds);
+        if s.desired {
+            muted(ui, "Чтобы сменить или удалить подписку, отключите VPN.");
+        }
+        let mut deleting = None;
+        for (index, sub) in s.config.subscriptions.iter_mut().enumerate() {
+            let count = s
+                .config
+                .servers
+                .iter()
+                .filter(|v| v.source == Some(sub.id))
+                .count();
             ui.push_id(sub.id, |ui| {
                 card(ui, SURFACE, |ui| {
                     ui.horizontal_wrapped(|ui| {
+                        muted(ui, format!("#{}", index + 1));
                         if ui
-                            .add(egui::TextEdit::singleline(&mut sub.name).desired_width(220.0))
+                            .add(egui::TextEdit::singleline(&mut sub.name).desired_width(170.0))
                             .lost_focus()
                         {
                             cmds.push(Command::Save);
                         }
                         let updated = (sub.last_success > 0).then_some(sub.last_success);
-                        muted(ui, format!("Обновлено {}", age(updated)));
+                        muted(
+                            ui,
+                            format!("{} {count}  ·  {}", tr(ui.ctx(), "Серверов"), age(updated)),
+                        );
+                    });
+                    ui.horizontal_wrapped(|ui| {
                         if ui
                             .add_enabled(
                                 !busy,
@@ -279,13 +301,93 @@ impl App {
                         {
                             cmds.push(Command::UpdateSubscriptions(Some(sub.id)));
                         }
+                        if self.confirming == Some((sub.id, count)) {
+                            ui.colored_label(
+                                tone(ui.ctx(), WARN),
+                                format!(
+                                    "{} {count}",
+                                    tr(ui.ctx(), "Удалить подписку и серверы? Всего")
+                                ),
+                            );
+                            if ui
+                                .add_enabled(
+                                    !busy && !s.desired,
+                                    egui::Button::new(
+                                        RichText::new(tr(ui.ctx(), "Да, удалить"))
+                                            .color(tone(ui.ctx(), ERROR)),
+                                    ),
+                                )
+                                .clicked()
+                            {
+                                deleting = Some(sub.id);
+                            }
+                            if ui.button(tr(ui.ctx(), "Отмена")).clicked() {
+                                self.confirming = None;
+                            }
+                        } else if ui
+                            .add_enabled(
+                                !busy && !s.desired,
+                                egui::Button::new(tr(ui.ctx(), "Удалить")),
+                            )
+                            .clicked()
+                        {
+                            self.confirming = Some((sub.id, count));
+                        }
                     });
                 });
             });
         }
+        if let Some(id) = deleting {
+            self.confirming = None;
+            if s.edit_subscription(Some(id), true).is_ok() {
+                cmds.push(Command::Save);
+            }
+        }
         if !self.awaiting_import {
             refresh_feedback(ui, s);
         }
+    }
+}
+
+fn source_picker(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) {
+    if !s.config.has_source_choice() {
+        return;
+    }
+    let mut choice = s.config.selected_subscription;
+    let title = |i: usize, sub: &model::Subscription| format!("{} · {}", i + 1, sub.name.trim());
+    let selected = s
+        .config
+        .subscriptions
+        .iter()
+        .enumerate()
+        .find(|(_, sub)| Some(sub.id) == choice)
+        .map(|(i, sub)| title(i, sub));
+    ui.horizontal(|ui| {
+        muted(ui, "Подписка");
+        ui.add_enabled_ui(!s.desired && !s.importing, |ui| {
+            egui::ComboBox::from_id_salt("source-picker")
+                .width(ui.available_width().min(300.))
+                .truncate()
+                .selected_text(
+                    selected
+                        .as_deref()
+                        .unwrap_or_else(|| tr(ui.ctx(), "Все серверы")),
+                )
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut choice, None, tr(ui.ctx(), "Все серверы"));
+                    for (i, sub) in s.config.subscriptions.iter().enumerate() {
+                        ui.selectable_value(&mut choice, Some(sub.id), title(i, sub));
+                    }
+                });
+        })
+        .response
+        .on_disabled_hover_text(tr(
+            ui.ctx(),
+            "Чтобы сменить или удалить подписку, отключите VPN.",
+        ));
+    });
+    if choice != s.config.selected_subscription && s.edit_subscription(choice, false).is_ok() {
+        cmds.push(Command::Save);
     }
 }
 
@@ -363,6 +465,12 @@ impl App {
                             } else {
                                 12.
                             };
+                            source_picker(ui, &mut s, &mut cmds);
+                            if self.previous_source != s.config.selected_subscription {
+                                self.previous_source = s.config.selected_subscription;
+                                self.search.clear();
+                                self.details = None;
+                            }
                             if let Some(page) = home::show(ui, &mut s, &mut cmds) {
                                 self.page = page;
                             }
@@ -806,7 +914,7 @@ fn servers(
         .servers
         .iter()
         .enumerate()
-        .filter_map(|(i, server)| s.config.settings.shows(server).then_some(i))
+        .filter_map(|(i, server)| s.config.shows(server).then_some(i))
         .collect::<Vec<_>>();
     let total = ids.len();
     let compact = ui.available_width() < 550.;
@@ -919,7 +1027,7 @@ fn servers(
     }
     let h = ui.available_height().max(85.);
     egui::ScrollArea::vertical()
-        .id_salt(("server-rows", query))
+        .id_salt(("server-rows", query, s.config.selected_subscription))
         .max_height(h)
         .auto_shrink([false, true])
         .show(ui, |ui| {

@@ -19,6 +19,7 @@ let actions = Promise.resolve();
 let refreshing;
 let lastList;
 let lastSources;
+let sourceFilter;
 let domain;
 let rules = [];
 let error = "";
@@ -105,7 +106,8 @@ function switchTab(name) {
       finally { $("sites").inert = false; }
     });
   }
-  if (name === "subs") $("link").focus();
+  if (name !== "subs") lastSources = null;
+  if (name === "subs" && !state?.subscriptions.length) $("link").focus();
   else $("link").value = "";
 }
 
@@ -180,6 +182,11 @@ function drawServers(locked) {
 
 function render() {
   const {mode, desired, main, ready, connected, servers, current, primary, checking} = state;
+  if (sourceFilter !== state.selected_subscription) {
+    sourceFilter = state.selected_subscription;
+    $("search").value = "";
+    $("servers").scrollTop = 0;
+  }
   const locked = desired && !main;
   const enabled = desired && main && browser.mode !== "off";
   const online = enabled && connected && browser.active && !browser.problem;
@@ -226,21 +233,52 @@ function drawSources() {
   $("notice").textContent = importing ? "Загрузка серверов…" : notice || "";
   $("send").disabled = importing;
   $("refresh").disabled = importing || !subscriptions.length;
-  const key = JSON.stringify([subscriptions, importing]);
+  const locked = importing || state.desired;
+  const key = JSON.stringify([subscriptions, importing, state.desired, state.selected_subscription, state.source_choice]);
   if (key === lastSources) return;
   lastSources = key;
+  const title = (source, i) => (i + 1) + " · " + (source.name.trim() || "Подписка");
+  $("sourceHint").hidden = !state.desired || !subscriptions.length;
+  for (const select of [$("source"), $("sourceList")]) {
+    select.hidden = !state.source_choice;
+    select.replaceChildren(new Option("Все серверы", ""),
+      ...subscriptions.map((source, i) => new Option(title(source, i), source.id)));
+    select.value = state.selected_subscription || "";
+    select.disabled = locked;
+    select.title = state.desired ? "Сначала отключите VPN" : "Выбрать подписку";
+    select.onchange = () => send("select_subscription", {id: select.value || null});
+  }
   $("sources").replaceChildren(...subscriptions.map((source, i) => {
-    const row = el("div", "row card");
+    const card = el("div", "card");
+    const row = el("div", "row");
     const info = el("div", "grow");
-    const name = source.name === "Подписка" && subscriptions.length > 1 ? "Подписка " + (i + 1) : source.name;
+    const name = title(source, i);
     const when = source.updated ? new Date(source.updated * 1000).toLocaleString("ru", {
       day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"
     }) : "Пока нет обновлений";
-    info.append(el("div", "cut", name), el("div", "sub", when));
+    info.append(el("div", "cut", name), el("div", "sub", "Серверов " + source.count + " · " + when));
     const refresh = button("Обновить", () => send("refresh", {id: source.id}));
     refresh.disabled = importing;
-    row.append(info, refresh);
-    return row;
+    const remove = button("Удалить", () => {
+      remove.hidden = true;
+      const ask = el("div");
+      const actions = el("div", "row");
+      const cancel = button("Отмена", () => { ask.remove(); remove.hidden = false; remove.focus(); });
+      const confirm = button("Да, удалить", () => {
+        confirm.disabled = true;
+        lastSources = null;
+        send("delete_subscription", {id: source.id});
+      }, "danger");
+      actions.append(cancel, confirm);
+      ask.append(el("p", "confirm", "Удалить подписку и её серверы (" + source.count + ")?"), actions);
+      card.append(ask);
+      cancel.focus();
+      ask.scrollIntoView({block: "nearest"});
+    }, "danger");
+    remove.disabled = locked;
+    row.append(info, refresh, remove);
+    card.append(row);
+    return card;
   }));
   if (!subscriptions.length) $("sources").append(el("p", "sub", "Здесь появятся добавленные подписки."));
 }

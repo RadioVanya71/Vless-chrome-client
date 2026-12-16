@@ -334,6 +334,7 @@ pub struct Config {
     pub verified: HashMap<Uuid, VerifiedRoute>,
     pub unavailable_profiles: Vec<UnavailableProfile>,
     pub subscriptions: Vec<Subscription>,
+    pub selected_subscription: Option<Uuid>,
     pub settings: Settings,
     pub rules: Vec<crate::routing::Rule>,
     pub applications: Vec<crate::applications::Application>,
@@ -353,14 +354,32 @@ impl Config {
         }
     }
 
+    pub fn shows(&self, server: &Server) -> bool {
+        self.selected_subscription
+            .is_none_or(|id| server.source == Some(id))
+            && self.settings.shows(server)
+    }
+
+    pub fn has_source_choice(&self) -> bool {
+        self.selected_subscription.is_some()
+            || self.subscriptions.len() > 1
+            || (!self.subscriptions.is_empty() && self.servers.iter().any(|v| v.source.is_none()))
+    }
+
+    pub fn source_count(&self, id: Uuid) -> usize {
+        self.servers.iter().filter(|v| v.source == Some(id)).count()
+    }
+
     pub fn visible_servers(&self) -> impl Iterator<Item = &Server> {
-        self.servers.iter().filter(|v| self.settings.shows(v))
+        self.servers.iter().filter(|v| self.shows(v))
     }
 
     pub fn visible_unavailable(&self) -> impl Iterator<Item = &UnavailableProfile> {
-        self.unavailable_profiles
-            .iter()
-            .filter(|p| self.settings.shows_name(&p.label))
+        self.unavailable_profiles.iter().filter(|p| {
+            self.selected_subscription
+                .is_none_or(|id| p.source == Some(id))
+                && self.settings.shows_name(&p.label)
+        })
     }
 }
 
@@ -372,6 +391,7 @@ impl Default for Config {
             verified: HashMap::new(),
             unavailable_profiles: vec![],
             subscriptions: vec![],
+            selected_subscription: None,
             settings: Settings::default(),
             rules: vec![],
             applications: vec![],
@@ -515,6 +535,51 @@ pub struct State {
     pub traffic: crate::traffic::Rates,
 }
 impl State {
+    // Selection and deletion are shared by the desktop UI and Native Messaging.
+    // Avoid changing the active route or resurrecting a deleted source from a pending import.
+    pub fn edit_subscription(
+        &mut self,
+        id: Option<Uuid>,
+        remove: bool,
+    ) -> Result<(), &'static str> {
+        if self.desired {
+            return Err("Сначала отключите VPN.");
+        }
+        if self.importing {
+            return Err("Дождитесь обновления подписок.");
+        }
+        let cfg = &mut self.config;
+        if id.is_some_and(|id| !cfg.subscriptions.iter().any(|sub| sub.id == id)) {
+            return Err("Подписка не найдена.");
+        }
+        if remove {
+            let removed = id.ok_or("Подписка не найдена.")?;
+            cfg.subscriptions.retain(|v| v.id != removed);
+            cfg.servers.retain(|v| v.source != id);
+            cfg.unavailable_profiles.retain(|v| v.source != id);
+            crate::subscription::prune_verified(cfg);
+            let remaining: std::collections::HashSet<_> =
+                cfg.servers.iter().map(|p| p.id).collect();
+            self.quality.retain(|k, _| remaining.contains(k));
+            self.pending_checks.retain(|k| remaining.contains(k));
+            if cfg.selected_subscription == id {
+                cfg.selected_subscription = None;
+            }
+        } else {
+            cfg.selected_subscription = id;
+        }
+        if !cfg.visible_servers().any(|v| Some(v.id) == cfg.primary) {
+            let first = cfg
+                .visible_servers()
+                .find(|p| cfg.mode != Mode::Backup || p.auto)
+                .map(|p| p.id);
+            cfg.primary = first;
+        }
+        self.refresh_feedback = None;
+        self.import_feedback = None;
+        Ok(())
+    }
+
     pub fn background_idle(&self, started: std::time::Instant) -> bool {
         use std::time::Duration;
         let idle = Duration::from_secs(30);

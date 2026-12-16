@@ -187,7 +187,13 @@ fn refresh_button(
 
 fn empty(ui: &mut egui::Ui, s: &State, cmds: &mut Vec<Command>) -> Option<Page> {
     let hidden = !s.config.servers.is_empty();
-    let (message, label, page) = if hidden {
+    let (message, label, page) = if s.config.selected_subscription.is_some() {
+        (
+            "В этой подписке нет видимых серверов.",
+            "Подписки",
+            Page::Subscriptions,
+        )
+    } else if hidden {
         (
             "Все серверы скрыты фильтром LTE.",
             "Открыть настройки",
@@ -212,7 +218,7 @@ fn empty(ui: &mut egui::Ui, s: &State, cmds: &mut Vec<Command>) -> Option<Page> 
         {
             next = Some(page);
         }
-        refresh_button(ui, s, cmds, None);
+        refresh_button(ui, s, cmds, s.config.selected_subscription);
     });
     next
 }
@@ -247,7 +253,10 @@ pub(super) fn show(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) ->
             .flatten()
     });
     let selected = s.config.visible_servers().find(|v| Some(v.id) == id);
-    let source = selected.and_then(|v| v.source);
+    let source = s
+        .config
+        .selected_subscription
+        .or_else(|| selected.and_then(|v| v.source));
     let latency = s
         .current
         .and_then(|id| s.quality.get(&id))
@@ -334,7 +343,11 @@ pub(super) fn show(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) ->
             if count < total && ui.button(tr(ui.ctx(), "Разрешить все для авто")).clicked()
             {
                 for profile in &mut s.config.servers {
-                    if s.config.settings.shows(profile) {
+                    if s.config
+                        .selected_subscription
+                        .is_none_or(|id| profile.source == Some(id))
+                        && s.config.settings.shows(profile)
+                    {
                         profile.auto = true;
                     }
                 }

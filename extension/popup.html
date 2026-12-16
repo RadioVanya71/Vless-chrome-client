@@ -44,6 +44,7 @@
         <button data-mode="Automatic">Авто</button>
         <button data-mode="Backup">Резерв</button>
       </div>
+      <select id="source" aria-label="Подписка" hidden></select>
       <div class="row tools">
         <label class="search grow">
           <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
@@ -69,6 +70,8 @@
       <p class="sub">Ссылки хранятся в клиенте на этом компьютере.</p>
       <p id="notice" role="status"></p>
       <div class="row heading"><h3 class="grow">Мои подписки</h3><button class="text" id="refresh">Обновить все</button></div>
+      <select id="sourceList" aria-label="Выбрать подписку" hidden></select>
+      <p class="sub" id="sourceHint" hidden>Чтобы сменить или удалить подписку, отключите VPN.</p>
       <div id="sources"></div>
       <button class="wide" data-tab="home">К серверам</button>
     </section>

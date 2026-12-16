@@ -633,6 +633,7 @@ pub fn select_local_profile(config: &mut Config, mut server: Server) {
         config.servers.push(server);
         id
     };
+    config.selected_subscription = None;
     config.primary = Some(id);
     config.mode = crate::model::Mode::Manual;
 }
@@ -700,6 +701,11 @@ pub(crate) fn prune_verified(c: &mut Config) {
 }
 
 pub fn normalize_saved_profiles(c: &mut Config) {
+    if c.selected_subscription
+        .is_some_and(|id| !c.subscriptions.iter().any(|s| s.id == id))
+    {
+        c.selected_subscription = None;
+    }
     for server in &mut c.servers {
         if server.early_data == 0 {
             if let Ok((size, header)) = early_data(&server.transport, &server.path, None, None) {

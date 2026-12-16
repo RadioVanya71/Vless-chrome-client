@@ -151,3 +151,15 @@ textarea { resize: vertical; font: 12px/1.5 monospace }
 #guard .sub { font-size: 12px; color: #d3bda5 }
 #release { background: transparent; border-color: #796344; font-size: 12px; padding: 7px }
 #preferences p { margin-bottom: 12px }
+
+#source, #sourceList { margin-bottom: 8px; padding: 6px 10px; height: 33px; font-size: 13px; text-overflow: ellipsis }
+#source:disabled, #sourceList:disabled { opacity: .8 }
+#sources .card { padding: 12px }
+#sources .row { gap: 7px }
+#sources button { padding: 7px 9px }
+#sources .danger { color: #ffb6b9; background: #39232e }
+#sources .confirm { margin: 10px 0 6px; color: #ffcbca }
+#sources .sub { margin-top: 3px; font-size: 12px }
+#home { overflow-y: auto; scrollbar-width: thin }
+#home > :not(#servers) { flex-shrink: 0 }
+#servers:not([hidden]) { min-height: 48px }

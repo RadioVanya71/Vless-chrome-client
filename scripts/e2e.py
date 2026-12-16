@@ -29,8 +29,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         super().handle()
 
     def do_GET(self):
-        if self.path == '/panel-subscription' and hasattr(self.server, 'panel_subscription'):
+        if self.path in ('/panel-subscription', '/panel-second') and hasattr(self.server, 'panel_subscription'):
             body = self.server.panel_subscription
+            if self.path == '/panel-second':
+                body = body.splitlines()[0]
             self.send_response(200)
             self.send_header('Content-Type', 'text/plain; charset=utf-8')
             self.send_header('Content-Length', str(len(body)))

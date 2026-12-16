@@ -159,7 +159,7 @@ function update() {
 }
 
 const panelActions = new Set([
-  "dashboard", "connect", "disconnect", "show_client", "select", "set_mode",
+  "select_subscription", "delete_subscription", "dashboard", "connect", "disconnect", "show_client", "select", "set_mode",
   "set_auto", "check_all", "refresh", "import", "status", "add_domain",
   "remove_domain", "replace_rules"
 ]);

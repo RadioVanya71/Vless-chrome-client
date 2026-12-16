@@ -57,6 +57,12 @@ pub enum Request {
     Import {
         text: String,
     },
+    SelectSubscription {
+        id: Option<uuid::Uuid>,
+    },
+    DeleteSubscription {
+        id: uuid::Uuid,
+    },
     Refresh {
         id: Option<uuid::Uuid>,
     },
