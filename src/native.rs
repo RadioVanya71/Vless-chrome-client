@@ -26,6 +26,16 @@ pub fn extension_origin() -> String {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BrowserScope {
+    #[default]
+    Http,
+    Selected,
+    Except,
+    Off,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -53,6 +63,8 @@ pub enum Request {
     Status {},
     Sync {
         applied_port: Option<u16>,
+        #[serde(default)]
+        scope: BrowserScope,
     },
     AddDomain {
         domain: String,
@@ -69,6 +81,7 @@ pub enum Request {
 pub struct Reply {
     #[serde(skip_serializing_if = "Option::is_none")]
     dashboard: Option<Box<panel::Dashboard>>,
+    pub released: bool,
     pub use_proxy: bool,
     pub error: Option<String>,
     pub status: Option<String>,
@@ -85,6 +98,7 @@ impl Reply {
     pub fn error(text: impl Into<String>) -> Self {
         Self {
             dashboard: None,
+            released: false,
             use_proxy: false,
             error: Some(text.into()),
             status: None,
@@ -102,6 +116,7 @@ impl Reply {
             .find(|s| Some(s.id) == state.current);
         Self {
             dashboard: None,
+            released: false,
             use_proxy: state.config.settings.main_chrome && state.desired && state.proxy_ready,
             error: None,
             status: Some(state.status.clone()),
@@ -121,16 +136,21 @@ impl Reply {
 
 pub fn apply(state: &mut State, request: Request) -> (Reply, bool) {
     let update = match request {
-        Request::Sync { applied_port } => {
+        Request::Sync {
+            applied_port,
+            scope,
+        } => {
+            state.browser_scope = scope;
             let accepted = state.active_ports.is_some_and(|p| {
                 applied_port.is_some_and(|v| [p.http, p.selected, p.except].contains(&v))
             });
             state.extension_seen = Some((std::time::Instant::now(), accepted));
-            // The background worker needs only the requested routing state
-            // and local ports. Do not repeatedly export server labels or rules.
+            // A split policy needs the current rule order for local fail-closed routing.
+            let split = matches!(scope, BrowserScope::Selected | BrowserScope::Except);
             return (
                 Reply {
                     dashboard: None,
+                    released: state.released,
                     use_proxy: state.config.settings.main_chrome
                         && state.desired
                         && state.proxy_ready,
@@ -139,7 +159,11 @@ pub fn apply(state: &mut State, request: Request) -> (Reply, bool) {
                     server: None,
                     core: None,
                     ports: state.active_ports,
-                    rules: vec![],
+                    rules: if split && state.desired {
+                        state.config.rules.clone()
+                    } else {
+                        vec![]
+                    },
                 },
                 false,
             );
@@ -450,7 +474,16 @@ mod tests {
         state.proxy_ready = true;
         state.active_ports = Some(ports);
         state.desired = true;
-        let sync = |s: &mut State, applied_port| apply(s, Request::Sync { applied_port }).0;
+        let sync = |s: &mut State, applied_port| {
+            apply(
+                s,
+                Request::Sync {
+                    applied_port,
+                    scope: Default::default(),
+                },
+            )
+            .0
+        };
         assert!(!sync(&mut state, None).use_proxy);
         state.config.settings.main_chrome = true;
         let result = sync(&mut state, Some(ports.http));

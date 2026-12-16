@@ -1,3 +1,4 @@
+mod access;
 pub mod applications;
 #[cfg(all(test, windows))]
 #[path = "../tests/support/chrome.rs"]

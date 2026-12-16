@@ -670,6 +670,7 @@ fn technical_details(
         ui.collapsing(
             tr(ui.ctx(), "Ручное подключение приложения"),
             |ui| {
+                muted(ui, "Добавьте EXE в «Приложения». Доступ есть только у разрешённых программ при включённом VPN.");
                 ui.monospace(format!(
                     "SOCKS5  127.0.0.1:{}\nHTTP    127.0.0.1:{}",
                     ports.socks, ports.http
@@ -695,7 +696,7 @@ fn technical_details(
 }
 
 fn latency(quality: Option<&Quality>) -> f64 {
-    quality.and_then(|q| q.ewma_ms).unwrap_or(f64::INFINITY)
+    quality.and_then(|q| q.current_ms).unwrap_or(f64::INFINITY)
 }
 
 fn score(quality: Option<&Quality>) -> f64 {
@@ -711,16 +712,17 @@ struct ServerColumns {
 }
 
 impl ServerColumns {
-    fn new(row: egui::Rect) -> Self {
+    fn new(row: egui::Rect, backup: bool) -> Self {
         let cell = |left, right| {
             egui::Rect::from_min_max(egui::pos2(left, row.top()), egui::pos2(right, row.bottom()))
         };
         let end = row.right() - 36.0;
-        let status = end - if row.width() < 490.0 { 125.0 } else { 165.0 };
+        let status =
+            end - if backup { 36. } else { 0. } - if row.width() < 490.0 { 86. } else { 112. };
         Self {
             primary: cell(row.left() + 6.0, row.left() + 32.0),
             name: cell(row.left() + 38.0, status - 8.0),
-            status: cell(status, end - 38.0),
+            status: cell(status, end - if backup { 38. } else { 2. }),
             auto: cell(end - 29.0, end),
             expand: cell(end + 2., row.right() - 6.),
         }
@@ -760,7 +762,7 @@ fn row_label(ui: &mut egui::Ui, rect: egui::Rect, text: RichText) -> egui::Respo
     cell.add(
         egui::Label::new(text)
             .truncate()
-            .sense(egui::Sense::click()),
+            .sense(egui::Sense::hover()),
     )
 }
 
@@ -885,13 +887,18 @@ fn servers(
     let width = ui.available_width();
     let compact = width < 490.0;
     let (header, _) = ui.allocate_exact_size(egui::vec2(width, 27.0), egui::Sense::hover());
-    let columns = ServerColumns::new(header);
+    let auto = s.config.mode == Mode::Automatic;
+    let backup = s.config.mode == Mode::Backup;
+    let columns = ServerColumns::new(header, backup);
     ui.painter().rect_filled(header, 4.0, tone(ui.ctx(), HERO));
     for (x, label) in [
         (columns.name.left(), "Сервер"),
-        (columns.status.left(), "Проверка"),
+        (columns.status.left(), "Пинг"),
         (columns.auto.left(), "Авто"),
     ] {
+        if label == "Авто" && !backup {
+            continue;
+        }
         ui.painter().text(
             egui::pos2(x, header.center().y),
             egui::Align2::LEFT_CENTER,
@@ -899,6 +906,16 @@ fn servers(
             egui::FontId::proportional(12.0),
             tone(ui.ctx(), MUTED),
         );
+    }
+    for (rect, order) in [(columns.name, Sort::Name), (columns.status, Sort::Latency)] {
+        if ui
+            .interact(rect, ui.id().with(order.label()), egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tr(ui.ctx(), order.label()))
+            .clicked()
+        {
+            *sort = order;
+        }
     }
     let h = ui.available_height().max(85.);
     egui::ScrollArea::vertical()
@@ -930,13 +947,14 @@ fn servers(
                 };
                 ui.push_id(server.id, |ui| {
                     let (row, _) = ui.allocate_exact_size(
-                        egui::vec2(width, if compact { 30.0 } else { 32.0 }),
+                        egui::vec2(width, if compact { 33.0 } else { 38.0 }),
                         egui::Sense::hover(),
                     );
-                    let cols = ServerColumns::new(row);
-                    let primary = s.config.primary == Some(server.id);
+                    let cols = ServerColumns::new(row, backup);
+                    let primary = !auto && s.config.primary == Some(server.id);
+                    let marked = if auto { active } else { primary };
                     let hovered = ui.rect_contains_pointer(row);
-                    let fill = if primary || hovered {
+                    let fill = if marked || hovered {
                         ACTIVE_NAV
                     } else if position % 2 == 0 {
                         SURFACE
@@ -944,20 +962,39 @@ fn servers(
                         RAIL
                     };
                     ui.painter().rect_filled(row, 0.0, tone(ui.ctx(), fill));
-                    if primary {
+                    if marked {
                         ui.painter().rect_filled(
                             egui::Rect::from_min_size(row.min, egui::vec2(3.0, row.height())),
                             0.0,
                             tone(ui.ctx(), ACCENT),
                         );
                     }
-                    let radio = ui.put(cols.primary, egui::RadioButton::new(primary, ""));
-                    if radio
-                        .on_hover_text(tr(ui.ctx(), "Выбрать основным"))
-                        .clicked()
-                    {
-                        s.config.primary = Some(server.id);
-                        cmds.push(Command::Save);
+                    let center = cols.primary.center();
+                    let checked = if auto { server.auto } else { primary };
+                    let ink = tone(ui.ctx(), if checked { ACCENT } else { MUTED });
+                    if auto {
+                        ui.painter().rect_stroke(
+                            egui::Rect::from_center_size(center, egui::vec2(15., 15.)),
+                            4.,
+                            egui::Stroke::new(1.3_f32, ink),
+                            egui::StrokeKind::Inside,
+                        );
+                        if checked {
+                            ui.painter().add(egui::Shape::line(
+                                vec![
+                                    center + egui::vec2(-4., 0.),
+                                    center + egui::vec2(-1., 3.),
+                                    center + egui::vec2(4., -3.),
+                                ],
+                                egui::Stroke::new(1.8_f32, ink),
+                            ));
+                        }
+                    } else {
+                        ui.painter()
+                            .circle_stroke(center, 7., egui::Stroke::new(1.4_f32, ink));
+                        if checked {
+                            ui.painter().circle_filled(center, 3.8, ink);
+                        }
                     }
                     let label = if server.country.is_empty() {
                         server.label().to_owned()
@@ -966,24 +1003,47 @@ fn servers(
                     };
                     let name = RichText::new(label)
                         .color(tone(ui.ctx(), if active { GOOD } else { TEXT }));
-                    let name_hit = row_label(ui, cols.name, name)
-                        .on_hover_text(server.label())
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if name_hit.clicked() {
-                        if !s.desired && s.config.mode != Mode::Automatic {
+                    row_label(ui, cols.name, name);
+                    row_label(
+                        ui,
+                        cols.status,
+                        RichText::new(result)
+                            .size(13.5)
+                            .color(tone(ui.ctx(), color)),
+                    );
+                    let mut target = row;
+                    target.max.x = if backup {
+                        cols.auto.left()
+                    } else {
+                        cols.expand.left()
+                    };
+                    let hit = ui
+                        .interact(target, ui.id().with("choose"), egui::Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(if ui.rect_contains_pointer(cols.status) {
+                            q.last_error.as_deref().unwrap_or("HTTPS через VLESS")
+                        } else if auto {
+                            tr(ui.ctx(), "Участвует в автопереключении")
+                        } else {
+                            server.label()
+                        });
+                    if hit.clicked() {
+                        if auto {
+                            server.auto = !server.auto;
+                            cmds.push(Command::Save);
+                        } else {
                             if !primary {
                                 s.config.primary = Some(server.id);
                                 cmds.push(Command::Save);
                             }
                             if s.proxy_ready
-                                && s.config.mode == Mode::Manual
-                                && repeated_server_click(&name_hit, server.id)
+                                && !s.desired
+                                && !backup
+                                && repeated_server_click(&hit, server.id)
                             {
                                 cmds.push(home::connect_command(&s.config.settings));
                                 *details = None;
                             }
-                        } else {
-                            *details = (Some(server.id) != *details).then_some(server.id);
                         }
                     }
                     let arrow = ui
@@ -1007,23 +1067,11 @@ fn servers(
                         ],
                         stroke,
                     ));
-                    let hint = q.last_error.as_deref().unwrap_or("HTTPS через VLESS");
-                    if row_label(
-                        ui,
-                        cols.status,
-                        RichText::new(result)
-                            .size(13.0)
-                            .color(tone(ui.ctx(), color)),
-                    )
-                    .on_hover_text(hint)
-                    .clicked()
-                    {
-                        *details = (Some(server.id) != *details).then_some(server.id);
-                    }
-                    if ui
-                        .put(cols.auto, egui::Checkbox::without_text(&mut server.auto))
-                        .on_hover_text(tr(ui.ctx(), "Участвует в автопереключении"))
-                        .changed()
+                    if backup
+                        && ui
+                            .put(cols.auto, egui::Checkbox::without_text(&mut server.auto))
+                            .on_hover_text(tr(ui.ctx(), "Участвует в автопереключении"))
+                            .changed()
                     {
                         cmds.push(Command::Save);
                     }
@@ -1539,7 +1587,7 @@ mod tests {
                         egui::vec2(ui.available_width().min(860.0), 30.0),
                         egui::Sense::hover(),
                     );
-                    let cols = ServerColumns::new(row);
+                    let cols = ServerColumns::new(row, true);
                     let name =
                         row_label(ui, cols.name, RichText::new(tr(ui.ctx(), "SMART-Канада")));
                     assert!(name.rect.left() - row.left() <= 40.0);
@@ -1737,7 +1785,13 @@ mod tests {
         {
             let mut s = app.state.lock().unwrap();
             assert!(!s.config.settings.main_chrome);
-            crate::native::apply(&mut s, crate::native::Request::Sync { applied_port: None });
+            crate::native::apply(
+                &mut s,
+                crate::native::Request::Sync {
+                    applied_port: None,
+                    scope: Default::default(),
+                },
+            );
         }
         let ready = home_frame(&mut app, &ctx, size, vec![]);
         text_rect(&ready, "Готово. Расширение на связи.");
@@ -1912,6 +1966,23 @@ mod tests {
         click(&mut app, &ctx, size, row);
         assert!(matches!(rx.try_recv(), Ok(Command::ConnectBrowser)));
         text_rect(&selected, "Проверить все");
+    }
+
+    #[test]
+    fn auto_row_toggles_permission_without_changing_primary() {
+        let size = egui::vec2(820., 628.);
+        let ctx = egui::Context::default();
+        let (mut app, mut rx) = home_fixture(&ctx, Mode::Automatic, false);
+        let frame = home_frame(&mut app, &ctx, size, vec![]);
+        let row = text_rect(&frame, "NL   BRIDGE-Нидерланды");
+        let blank =
+            egui::Rect::from_center_size(egui::pos2(560., row.center().y), egui::vec2(4., 4.));
+        click(&mut app, &ctx, size, blank);
+        let s = app.state.lock().unwrap();
+        assert_eq!(s.config.primary, Some(s.config.servers[0].id));
+        assert!(s.config.servers[1].auto);
+        assert!(matches!(rx.try_recv(), Ok(Command::Save)));
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

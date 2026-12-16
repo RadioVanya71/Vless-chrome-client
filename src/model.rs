@@ -490,6 +490,8 @@ pub struct State {
     pub background: bool,
     pub show_window: bool,
     pub panel_seen: Option<std::time::Instant>,
+    pub(crate) browser_scope: crate::native::BrowserScope,
+    pub(crate) released: bool,
     pub(crate) extension_seen: Option<(std::time::Instant, bool)>,
     pub(crate) updates: crate::updates::Status,
     pub config: Config,
@@ -536,6 +538,8 @@ impl State {
         Self {
             config,
             extension_seen: None,
+            browser_scope: Default::default(),
+            released: false,
             background: false,
             show_window: false,
             panel_seen: None,

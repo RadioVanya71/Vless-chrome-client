@@ -429,7 +429,14 @@ mod tests {
         let mut s = session();
         s.background = true;
         let old = Instant::now() - Duration::from_secs(31);
-        dispatch(&mut s, Request::Sync { applied_port: None }, true);
+        dispatch(
+            &mut s,
+            Request::Sync {
+                applied_port: None,
+                scope: Default::default(),
+            },
+            true,
+        );
         assert!(s.background_idle(old));
         s.desired = true;
         assert!(!s.background_idle(old));

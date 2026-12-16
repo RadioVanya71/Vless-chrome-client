@@ -13,6 +13,8 @@ use std::{
 const REPO: &str = "https://api.github.com/repos/RadioVanya71/Vless-chrome-client";
 const ARCHIVE: &str = "VLESS-Chrome-Client-Windows-x64.zip";
 const MAX_ZIP: u64 = 256 * 1024 * 1024;
+const BUNDLE: &str = "VLESS-Chrome-Client-Windows-x64.zip.sigstore.json";
+const SIGNATURE: &str = "Не удалось подтвердить подпись обновления. Архив не принят.";
 const ACCESS: &str = "Публичные релизы пока недоступны.";
 const NETWORK: &str = "Не удалось связаться с GitHub. Попробуйте позже.";
 const INVALID: &str = "У релиза нет подходящего архива для Windows x64 с SHA-256.";
@@ -170,6 +172,125 @@ fn save_archive(path: &Path, data: &[u8], asset: &Asset) -> Checked<()> {
     Ok(())
 }
 
+fn bundle_id(release: &Release) -> Checked<u64> {
+    let mut bundles = release.assets.iter().filter(|a| a.name == BUNDLE);
+    let b = bundles.next().ok_or(SIGNATURE)?;
+    if b.id == 0 || !(1..=1024 * 1024).contains(&b.size) || bundles.next().is_some() {
+        return Err(SIGNATURE);
+    }
+    Ok(b.id)
+}
+
+async fn fetch_asset(
+    client: &Client,
+    request: reqwest::RequestBuilder,
+    limit: u64,
+) -> Checked<Vec<u8>> {
+    let mut response = request
+        .header(header::ACCEPT, "application/octet-stream")
+        .send()
+        .await
+        .map_err(|_| NETWORK)?;
+    if response.status() == StatusCode::FOUND {
+        let target = asset_redirect(
+            response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|h| h.to_str().ok())
+                .ok_or(INVALID)?,
+        )?;
+        response = client.get(target).send().await.map_err(|_| NETWORK)?;
+    }
+    if response.status() != StatusCode::OK {
+        return Err(NETWORK);
+    }
+    read_bounded(response, limit).await
+}
+
+fn pinned(file: &Path, expected: Option<&str>) -> Checked<()> {
+    let expected = expected.ok_or(SIGNATURE)?;
+    let bytes = fs::read(file).map_err(|_| SIGNATURE)?;
+    let actual = digest::digest(&SHA256, &bytes)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    if actual.eq_ignore_ascii_case(expected) {
+        Ok(())
+    } else {
+        Err(SIGNATURE)
+    }
+}
+
+async fn verify_provenance(tag: &str, data: &[u8], bundle: &[u8], dir: &Path) -> Checked<()> {
+    let base = std::env::current_exe()
+        .map_err(|_| SIGNATURE)?
+        .parent()
+        .ok_or(SIGNATURE)?
+        .join("verifier");
+    let tool = base.join("gh.exe");
+    let roots = base.join("trusted_root.jsonl");
+    pinned(&tool, option_env!("VLESS_GH_SHA256"))?;
+    pinned(&roots, option_env!("VLESS_ROOT_SHA256"))?;
+    let staging = dir.join(uuid::Uuid::new_v4().simple().to_string());
+    fs::create_dir(&staging).map_err(|_| DISK)?;
+    let result = async {
+        fs::write(staging.join(ARCHIVE), data).map_err(|_| DISK)?;
+        fs::write(staging.join(BUNDLE), bundle).map_err(|_| DISK)?;
+        let mut cmd = tokio::process::Command::new(tool);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        for var in [
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+            "GH_REPO",
+        ] {
+            cmd.env_remove(var);
+        }
+        cmd.current_dir(&staging)
+            .env("GH_CONFIG_DIR", &staging)
+            .env("GH_HOST", "github.com")
+            .env("GH_PROMPT_DISABLED", "1")
+            .env("GH_NO_UPDATE_NOTIFIER", "1")
+            .args([
+                "attestation",
+                "verify",
+                ARCHIVE,
+                "--bundle",
+                BUNDLE,
+                "--custom-trusted-root",
+            ])
+            .arg(roots)
+            .args([
+                "--repo",
+                "RadioVanya71/Vless-chrome-client",
+                "--signer-workflow",
+                "RadioVanya71/Vless-chrome-client/.github/workflows/windows.yml",
+                "--deny-self-hosted-runners",
+                "--source-ref",
+            ])
+            .arg(format!("refs/tags/{tag}"))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let status = tokio::time::timeout(Duration::from_secs(60), cmd.status())
+            .await
+            .map_err(|_| SIGNATURE)?
+            .map_err(|_| SIGNATURE)?;
+        if status.success() && fs::read(staging.join(ARCHIVE)).is_ok_and(|bytes| bytes == data) {
+            Ok(())
+        } else {
+            Err(SIGNATURE)
+        }
+    }
+    .await;
+    let _ = fs::remove_dir_all(staging);
+    result
+}
+
 async fn check(dir: &Path) -> Checked<Option<PathBuf>> {
     let client = Client::builder()
         .user_agent(concat!("vless-chrome-client/", env!("CARGO_PKG_VERSION")))
@@ -181,13 +302,20 @@ async fn check(dir: &Path) -> Checked<Option<PathBuf>> {
         .build()
         .map_err(|_| NETWORK)?;
     let api = |suffix: &str| client.get(format!("{REPO}{suffix}"));
-    download(&client, dir, api).await
+    download(&client, dir, api, |tag, data, bundle, base| {
+        Box::pin(verify_provenance(tag, data, bundle, base))
+    })
+    .await
 }
+
+type Verification<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Checked<()>> + Send + 'a>>;
 
 async fn download(
     client: &Client,
     dir: &Path,
     api: impl Fn(&str) -> reqwest::RequestBuilder,
+    verify: impl for<'a> Fn(&'a str, &'a [u8], &'a [u8], &'a Path) -> Verification<'a>,
 ) -> Checked<Option<PathBuf>> {
     let response = api("/releases/latest")
         .timeout(Duration::from_secs(20))
@@ -213,41 +341,42 @@ async fn download(
         _ => return Err(NETWORK),
     }
     let meta = read_bounded(response, 2 * 1024 * 1024).await?;
-    let release = serde_json::from_slice(&meta).map_err(|_| INVALID)?;
+    let release: Release = serde_json::from_slice(&meta).map_err(|_| INVALID)?;
+    let tag = release.tag_name.clone();
+    let bundle = bundle_id(&release);
     let Some((name, asset)) = select(release, env!("CARGO_PKG_VERSION"))? else {
         return Ok(None);
     };
     let updates = dir.join("updates");
     fs::create_dir_all(&updates).map_err(|_| DISK)?;
     let file = updates.join(name);
-    if file.exists() {
-        if fs::metadata(&file).is_ok_and(|m| m.len() == asset.size)
-            && fs::read(&file).is_ok_and(|data| verified(&data, &asset))
-        {
-            return Ok(Some(file));
+    let bundle = fetch_asset(
+        client,
+        api(&format!("/releases/assets/{}", bundle?)),
+        1024 * 1024,
+    )
+    .await?;
+    let cached = file.exists();
+    let data = if cached {
+        if fs::metadata(&file).map_err(|_| DISK)?.len() != asset.size {
+            return Err(INTEGRITY);
         }
-        return Err("В папке обновлений уже есть другой файл этой версии. Переместите его и повторите проверку.");
+        fs::read(&file).map_err(|_| DISK)?
+    } else {
+        fetch_asset(
+            client,
+            api(&format!("/releases/assets/{}", asset.id)),
+            asset.size,
+        )
+        .await?
+    };
+    if !verified(&data, &asset) {
+        return Err(INTEGRITY);
     }
-    let mut response = api(&format!("/releases/assets/{}", asset.id))
-        .header(header::ACCEPT, "application/octet-stream")
-        .send()
-        .await
-        .map_err(|_| NETWORK)?;
-    if response.status() == StatusCode::FOUND {
-        let target = asset_redirect(
-            response
-                .headers()
-                .get(header::LOCATION)
-                .and_then(|h| h.to_str().ok())
-                .ok_or(INVALID)?,
-        )?;
-        response = client.get(target).send().await.map_err(|_| NETWORK)?;
+    verify(&tag, &data, &bundle, &updates).await?;
+    if !cached {
+        save_archive(&file, &data, &asset)?;
     }
-    if response.status() != StatusCode::OK {
-        return Err(NETWORK);
-    }
-    let data = read_bounded(response, asset.size).await?;
-    save_archive(&file, &data, &asset)?;
     Ok(Some(file))
 }
 
@@ -344,6 +473,25 @@ mod tests {
             assert!(asset_redirect(url).is_err());
         }
     }
+    #[test]
+    fn rejects_unsigned_or_ambiguous_provenance() {
+        let mut r = release("v42.0.0");
+        assert_eq!(bundle_id(&r), Err(SIGNATURE));
+        for id in [21, 22] {
+            r.assets.push(Asset {
+                id,
+                name: BUNDLE.into(),
+                size: 100,
+                digest: None,
+            });
+        }
+        assert_eq!(bundle_id(&r), Err(SIGNATURE));
+        assert_eq!(
+            pinned(Path::new("Cargo.toml"), Some("wrong")),
+            Err(SIGNATURE)
+        );
+    }
+
     #[tokio::test]
     async fn save_only_verified_complete_downloads() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -373,12 +521,14 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let meta=serde_json::json!({"tag_name":"v42.0.0","draft":false,"prerelease":false,
-          "assets":[{"id":456,"name":ARCHIVE,"size":ZIP.len(),"digest":release("v42.0.0").assets[1].digest}]}).to_string();
+          "assets":[{"id":789,"name":BUNDLE,"size":5,"digest":null},{"id":456,"name":ARCHIVE,"size":ZIP.len(),"digest":release("v42.0.0").assets[1].digest}]}).to_string();
         let peer = tokio::spawn(async move {
             for path in [
                 "/releases/latest",
+                "/releases/assets/789",
                 "/releases/assets/456",
                 "/releases/latest",
+                "/releases/assets/789",
             ] {
                 let (mut client, _) = listener.accept().await.unwrap();
                 let mut buf = Vec::new();
@@ -390,6 +540,8 @@ mod tests {
                 assert!(!req.contains("authorization:"));
                 let body = if path.ends_with("latest") {
                     meta.as_bytes()
+                } else if path.ends_with("789") {
+                    b"proof"
                 } else {
                     assert!(req.contains("accept: application/octet-stream"));
                     ZIP
@@ -414,9 +566,17 @@ mod tests {
             .build()
             .unwrap();
         for _ in 0..2 {
-            let path = download(&client, &dir, |suffix| {
-                client.get(format!("{base}{suffix}"))
-            })
+            let path = download(
+                &client,
+                &dir,
+                |suffix| client.get(format!("{base}{suffix}")),
+                |tag, data, bundle, _| {
+                    assert_eq!(tag, "v42.0.0");
+                    assert_eq!(data, ZIP);
+                    assert_eq!(bundle, b"proof");
+                    Box::pin(async { Ok(()) })
+                },
+            )
             .await
             .unwrap()
             .unwrap();

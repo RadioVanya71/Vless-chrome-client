@@ -69,22 +69,88 @@ fn save(s: &Shared, dir: &Path) {
         );
     }
 }
+// A plan changes only on connection, mode or authorized application changes.
+// Empty entries never bind a socket. Closing a plan also revokes existing streams.
+#[derive(Clone, Default, PartialEq)]
+struct Plan {
+    inputs: std::collections::BTreeMap<u16, Vec<PathBuf>>,
+    browser: Option<(u16, chrome::Browser, String)>,
+}
+impl Plan {
+    fn new(s: &State, ports: Ports) -> Self {
+        use native::BrowserScope;
+        let mut plan = Plan::default();
+        if !s.desired {
+            return plan;
+        }
+        let settings = &s.config.settings;
+        if !settings.main_chrome {
+            plan.browser = Some((ports.socks, settings.browser, settings.chrome_path.clone()));
+        } else if s.extension_status().is_some() {
+            let port = match s.browser_scope {
+                BrowserScope::Http => Some(ports.http),
+                BrowserScope::Selected => Some(ports.selected),
+                BrowserScope::Except => Some(ports.except),
+                BrowserScope::Off => None,
+            };
+            let custom = if settings.browser == chrome::Browser::Chrome {
+                settings.chrome_path.clone()
+            } else {
+                String::new()
+            };
+            plan.browser = port.map(|p| (p, chrome::Browser::Chrome, custom));
+        }
+        for app in &s.config.applications {
+            let path = PathBuf::from(&app.executable);
+            if !path.is_absolute() {
+                continue;
+            }
+            let port = if app.method.socks() {
+                ports.socks
+            } else {
+                app.scope.port(ports)
+            };
+            plan.inputs.entry(port).or_default().push(path.clone());
+            if app.method == crate::applications::Method::Manual {
+                plan.inputs.entry(ports.socks).or_default().push(path);
+            }
+        }
+        plan
+    }
+}
+
+struct Listeners {
+    stop: watch::Sender<bool>,
+    tasks: JoinSet<anyhow::Result<()>>,
+}
+impl Listeners {
+    async fn close(&mut self) {
+        let _ = self.stop.send(true);
+        while self.tasks.join_next().await.is_some() {}
+    }
+}
+
 async fn listeners(
+    plan: &Plan,
     ports: Ports,
     route: watch::Receiver<Route>,
     rules: watch::Receiver<Arc<Vec<Rule>>>,
-    stop: watch::Receiver<bool>,
     traffic: Traffic,
-) -> anyhow::Result<JoinHandle<()>> {
+) -> anyhow::Result<Listeners> {
     ports.validate()?;
-    let socks = proxy::bind_port(ports.socks).await?;
-    let mut listeners = Vec::new();
-    for (port, policy) in [
-        (ports.http, Policy::Vpn),
-        (ports.selected, Policy::Selected),
-        (ports.except, Policy::Except),
-    ] {
-        listeners.push((proxy::bind_port(port).await?, policy));
+    let (signal, stop) = watch::channel(false);
+    let mut tasks = JoinSet::new();
+    let mut inputs = plan.inputs.clone();
+    if let Some((port, browser, path)) = &plan.browser {
+        let options = model::Settings {
+            browser: *browser,
+            chrome_path: path.clone(),
+            ..Default::default()
+        };
+        let paths = inputs.entry(*port).or_default();
+        if let Some(path) = chrome::discover(&options) {
+            paths.push(path);
+        }
     }
     let gateway = Gateway {
         route: route.clone(),
@@ -94,15 +160,37 @@ async fn listeners(
         permits: Arc::new(Semaphore::new(512)),
         traffic: traffic.clone(),
     };
-    Ok(tokio::spawn(async move {
-        let mut tasks = JoinSet::new();
-        tasks.spawn(proxy::serve(socks, route, stop, traffic));
-        for (listener, policy) in listeners {
-            tasks.spawn(http_proxy::serve(listener, policy, gateway.clone()));
+    for (port, paths) in inputs {
+        let listener = proxy::bind_port(port).await?;
+        let access = crate::access::Access::new(paths);
+        if port == ports.socks {
+            tasks.spawn(proxy::serve_guarded(
+                listener,
+                route.clone(),
+                stop.clone(),
+                traffic.clone(),
+                access,
+            ));
+        } else {
+            let policy = if port == ports.http {
+                Policy::Vpn
+            } else if port == ports.selected {
+                Policy::Selected
+            } else {
+                Policy::Except
+            };
+            tasks.spawn(http_proxy::serve_guarded(
+                listener,
+                policy,
+                gateway.clone(),
+                access,
+            ));
         }
-        tasks.join_next().await;
-        tasks.shutdown().await;
-    }))
+    }
+    Ok(Listeners {
+        stop: signal,
+        tasks,
+    })
 }
 fn publish_rules(state: &Shared, tx: &watch::Sender<Arc<Vec<Rule>>>) {
     let rules = state.lock().unwrap().config.rules.clone();
@@ -251,22 +339,14 @@ pub(crate) async fn run_with_browser(
     };
     let (route_tx, route_rx) = watch::channel(Route::default());
     let (rules_tx, rules_rx) = watch::channel(Arc::new(rules));
-    let (stop_tx, stop_rx) = watch::channel(false);
     let traffic = Traffic::default();
-    let proxy_task = match listeners(ports, route_rx, rules_rx, stop_rx, traffic.clone()).await {
-        Ok(task) => {
-            let mut s = state.lock().unwrap();
-            s.proxy_ready = true;
-            s.active_ports = Some(ports);
-            Some(task)
-        }
-        Err(error) => {
-            let mut s = state.lock().unwrap();
-            s.status = error.to_string();
-            s.event(&error.to_string());
-            None
-        }
-    };
+    let mut plan = Plan::default();
+    let mut inputs: Option<Listeners> = None;
+    {
+        let mut s = state.lock().unwrap();
+        s.proxy_ready = ports.validate().is_ok();
+        s.active_ports = Some(ports);
+    }
     let mut paths = CorePaths::alongside_xray(path);
     paths.verify().await;
     let mut previous_core = state.lock().unwrap().config.settings.core;
@@ -350,6 +430,7 @@ pub(crate) async fn run_with_browser(
                         && (matches!(connect, Command::ConnectBrowser)
                             || s.config.settings.launch_chrome);
                     s.desired = true;
+                    s.released = false;
                     s.status = "Проверка подключения…".into();
                     next_check = Instant::now();
                 } else {
@@ -374,6 +455,7 @@ pub(crate) async fn run_with_browser(
                 }
                 let mut s = state.lock().unwrap();
                 s.desired = false;
+                s.released = true;
                 s.last_switch = None;
                 s.current = None;
                 s.core = None;
@@ -534,7 +616,38 @@ pub(crate) async fn run_with_browser(
             state.lock().unwrap().traffic = traffic.sample(elapsed);
             last_traffic += elapsed;
         }
-        if proxy_task.as_ref().is_some_and(JoinHandle::is_finished) {
+        let next = Plan::new(&state.lock().unwrap(), ports);
+        if next != plan {
+            if let Some(mut old) = inputs.take() {
+                old.close().await;
+            }
+            match listeners(
+                &next,
+                ports,
+                route_rx.clone(),
+                rules_rx.clone(),
+                traffic.clone(),
+            )
+            .await
+            {
+                Ok(open) => {
+                    inputs = Some(open);
+                    plan = next;
+                }
+                Err(error) => {
+                    let mut s = state.lock().unwrap();
+                    s.status = error.to_string();
+                    s.event(&error.to_string());
+                    s.desired = false;
+                    s.proxy_ready = false;
+                    break;
+                }
+            }
+        }
+        if inputs
+            .as_mut()
+            .is_some_and(|open| open.tasks.try_join_next().is_some())
+        {
             let mut s = state.lock().unwrap();
             s.status = "Локальный прокси остановился".into();
             s.desired = false;
@@ -1113,9 +1226,8 @@ pub(crate) async fn run_with_browser(
     if let Some((_, mut c)) = active.take() {
         c.stop().await;
     }
-    let _ = stop_tx.send(true);
-    if let Some(task) = proxy_task {
-        let _ = task.await;
+    if let Some(mut inputs) = inputs {
+        inputs.close().await;
     }
     let mut s = state.lock().unwrap();
     s.proxy_ready = false;

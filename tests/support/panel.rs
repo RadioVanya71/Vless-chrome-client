@@ -20,11 +20,21 @@ async fn chrome_with_local_ca() {
     let home = path("VLESS_PANEL_HOME");
     let dir = home.join("VlessChromeClient");
     std::fs::create_dir_all(&dir).unwrap();
+    // Hold the single-instance lock even when the test hides the native session.
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join("instance.lock"))
+        .unwrap();
+    fs2::FileExt::try_lock_exclusive(&lock).unwrap();
     let cert = std::fs::read(path("VLESS_BROWSER_CA")).unwrap();
     let ca = CA.get_or_init(|| reqwest::Certificate::from_pem(&cert).unwrap());
     let mut profile = config::load(&dir).unwrap();
     profile.settings = Settings {
         test_ca: Some(ca.clone()),
+        chrome_path: std::env::var("VLESS_PANEL_BROWSER").unwrap(),
         probe_url: std::env::var("VLESS_BROWSER_TARGET")
             .unwrap()
             .replace("browser.vless.test", "127.0.0.1")
@@ -55,5 +65,6 @@ async fn chrome_with_local_ca() {
     tx.send(failover::Command::Shutdown).await.unwrap();
     worker.await.unwrap();
     native.await.unwrap().unwrap();
+    drop(lock);
     assert!(status.success());
 }

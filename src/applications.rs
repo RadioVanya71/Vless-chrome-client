@@ -35,7 +35,7 @@ impl Method {
         }
     }
 
-    fn socks(self) -> bool {
+    pub(crate) fn socks(self) -> bool {
         matches!(self, Self::EnvironmentSocks | Self::ArgumentSocks)
     }
 }
@@ -57,7 +57,7 @@ impl Scope {
             Self::Except => "Все сайты, кроме исключений",
         }
     }
-    fn port(self, ports: Ports) -> u16 {
+    pub(crate) fn port(self, ports: Ports) -> u16 {
         match self {
             Self::All => ports.http,
             Self::Selected => ports.selected,

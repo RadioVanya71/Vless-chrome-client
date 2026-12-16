@@ -15,6 +15,10 @@
       <svg viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>
     </button>
   </header>
+  <div id="guard" hidden>
+    <div class="grow"><strong>Трафик VPN заблокирован</strong><div class="sub">Нет связи. Подключитесь снова.</div></div>
+    <button id="release">Снять блокировку</button>
+  </div>
   <div id="message" role="alert" hidden></div>
   <main>
     <section id="home">
@@ -93,6 +97,8 @@
     </section>
     <section id="preferences" class="page scroll" hidden>
       <h2>Настройки</h2>
+      <label class="row toggle"><input id="kill" type="checkbox">Блокировать при обрыве VPN</label>
+      <p class="sub">При сбое клиента защищённые сайты останутся заблокированы. Исключения продолжат открываться напрямую. Кнопка «Отключить» снимает защиту.</p>
       <label class="row toggle"><input id="autostart" type="checkbox">Подключаться при запуске Chrome</label>
       <p class="sub">Используется выбранный режим и последний список серверов. Если прокси Chrome выключен, автоподключение пропускается.</p>
       <h3>Клиент Windows</h3>
@@ -101,11 +107,11 @@
         <p class="sub">Клиент запускается в фоне при открытии панели. Системный прокси Windows не меняется.</p>
         <button id="show">Открыть приложение</button>
       </div>
-      <p class="sub">При отключении VPN или потере связи с клиентом Chrome возвращается к прежним настройкам. Трафик может идти напрямую.</p>
+      <p class="sub">Локальные порты доступны выбранному браузеру и приложениям из списка клиента. Защита действует в обычных окнах этого профиля Chrome.</p>
     </section>
     <section id="offline" class="page" hidden>
       <h2>Нет связи с клиентом</h2>
-      <p>Откройте VLESS Chrome Client для Windows версии 0.2.18 или новее. В настройках нажмите «Настроить Chrome».</p>
+      <p>Откройте VLESS Chrome Client для Windows версии 0.2.19 или новее. В настройках нажмите «Настроить Chrome».</p>
       <p class="sub">После обновления клиента перезагрузите расширение на странице chrome://extensions.</p>
       <button class="primary" id="retry">Повторить</button>
     </section>

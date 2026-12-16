@@ -2,6 +2,10 @@ $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
 $Target = 'x86_64-pc-windows-msvc'
+python scripts/prepare-verifier.py
+if ($LASTEXITCODE) { throw 'Signature verifier preparation failed' }
+$env:VLESS_GH_SHA256 = (Get-FileHash runtime/verifier/gh.exe -Algorithm SHA256).Hash
+$env:VLESS_ROOT_SHA256 = (Get-FileHash runtime/verifier/trusted_root.jsonl -Algorithm SHA256).Hash
 cargo build --locked --release --target $Target --bins
 if ($LASTEXITCODE -ne 0) { throw 'Rust build failed' }
 $Metadata = cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json

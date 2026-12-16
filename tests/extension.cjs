@@ -29,6 +29,7 @@ function fixture() {
   const proxy = setting({mode:"system"});
   const rtc = setting("default");
   const prefs = {};
+  const session = {};
   const sent = [];
   const chrome = {
     runtime: {
@@ -40,7 +41,8 @@ function fixture() {
       }
     },
     alarms:{onAlarm:listen("alarm"),create(){}},
-    storage:{local:{get:async()=>prefs,set:async values=>Object.assign(prefs,values)}},
+    storage:{local:{get:async()=>prefs,set:async values=>Object.assign(prefs,values),remove:async k=>delete prefs[k]},
+      session:{get:async()=>session,set:async values=>Object.assign(session,values),remove:async k=>delete session[k]}},
     proxy:{settings:proxy},privacy:{network:{webRTCIPHandlingPolicy:rtc}}
   };
   const ctx=vm.createContext({chrome,setTimeout(fn) {events.poll=fn;},clearTimeout(){}});
@@ -61,7 +63,7 @@ test("connect, acknowledge, switch modes, disconnect and restore settings", asyn
   assert.equal(sent.at(-1).applied_port,10809);
   await mode("selected");
   assert.equal(proxy.value.rules.singleProxy.port,10810);
-  await report({...on,use_proxy:false});
+  await report({...on,use_proxy:false,released:true});
   assert.equal(proxy.value,proxy.prior);
   assert.equal(rtc.value,rtc.prior);
   await report(on);
@@ -71,18 +73,52 @@ test("connect, acknowledge, switch modes, disconnect and restore settings", asyn
   assert.equal(proxy.value,proxy.prior);
 });
 
-test("exit or loss of the native connection releases the proxy and WebRTC", async()=>{
+test("unexpected loss protects the browser until recovery or explicit release", async()=>{
   const {events,proxy,rtc,report,settle}=fixture();
   await report(on);
   await report({error:"offline"});
-  assert.equal(proxy.value,proxy.prior);
-  assert.equal(rtc.value,rtc.prior);
+  assert.equal(proxy.value.pacScript.mandatory,true);
+  assert.equal(rtc.value,"disable_non_proxied_udp");
   await report(on);
   events.end();await settle();
-  assert.equal(proxy.value,proxy.prior);
-  assert.equal(rtc.value,rtc.prior);
+  assert.equal(proxy.value.mode,"pac_script");
   events.alarm({name:"reconnect"});await report(on);
   assert.equal(proxy.value.rules.singleProxy.port,10809);
+  await report({use_proxy:false,released:true});
+  assert.equal(proxy.value,proxy.prior);
+  assert.equal(rtc.value,rtc.prior);
+});
+
+test("emergency policy keeps direct exceptions, block and first-match precedence", async()=>{
+  const {proxy,report,mode}=fixture();
+  await report(on); // finish the initial HTTP heartbeat before changing scope
+  const rules=[
+    {domain:"private.example.test",matching:"Exact",action:"Block",enabled:true},
+    {domain:"example.test",matching:"Domain",action:"Direct",enabled:true},
+    {domain:"secure.test",matching:"Wildcard",action:"Vpn",enabled:true},
+    {domain:"disabled.test",matching:"Domain",action:"Direct",enabled:false}
+  ];
+  for (const scope of ["except","selected","http"]) {
+    await mode(scope);
+    await report({...on,rules});
+    await report({error:"gone"});
+    const pac=vm.runInNewContext(proxy.value.pacScript.data+";FindProxyForURL");
+    assert.equal(pac("", "www.example.test.")==="DIRECT",scope!=="http");
+    assert.notEqual(pac("", "private.example.test"),"DIRECT");
+    assert.notEqual(pac("", "www.secure.test"),"DIRECT");
+    assert.equal(pac("", "disabled.test")==="DIRECT",scope==="selected");
+    assert.equal(pac("", "notexample.test")==="DIRECT",scope==="selected");
+  }
+});
+
+test("kill switch can be disabled or released without the native host",async()=>{
+  const {events,proxy,report}=fixture();
+  await report(on);await report({error:"gone"});
+  await new Promise(resolve=>events.popup({command:"release"},sender,resolve));
+  assert.equal(proxy.value,proxy.prior);
+  await new Promise(resolve=>events.popup({command:"mode",kill:false},sender,resolve));
+  await report(on);await report({error:"gone"});
+  assert.equal(proxy.value,proxy.prior);
 });
 
 test("invalid port or another extension controlling the proxy cannot report success",async()=>{
@@ -129,7 +165,7 @@ test("popup actions synchronize Chrome immediately and restore the old settings"
     await report({error:null,use_proxy:false});
     await flush();
     assert.equal(sent.at(-1).command,"sync");
-    await report(command==="connect"?on:{use_proxy:false});
+    await report(command==="connect"?on:{use_proxy:false,released:true});
     assert.equal((await response).active,command==="connect");
   }
   assert.equal(proxy.value,proxy.prior);
@@ -170,4 +206,13 @@ test("reject commands outside the popup, unknown operations and stale port reque
   events.alarm({name:"reconnect"});
   assert.equal(sent.at(-1).command,"sync");
   await report(on);
+});
+
+test("switching to selected never defaults to DIRECT before a fresh reply",async()=>{
+  const {events,proxy,mode,report,settle}=fixture();
+  await report({...on,rules:[]});
+  await mode("selected");
+  events.end();await settle();
+  const pac=vm.runInNewContext(proxy.value.pacScript.data+";FindProxyForURL");
+  assert.notEqual(pac("", "private.example.test"),"DIRECT");
 });

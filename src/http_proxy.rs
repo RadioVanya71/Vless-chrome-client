@@ -251,6 +251,15 @@ async fn forward(
 }
 
 pub async fn serve(listener: TcpListener, policy: Policy, gateway: Gateway) -> Result<()> {
+    serve_guarded(listener, policy, gateway, crate::access::Access::default()).await
+}
+
+pub(crate) async fn serve_guarded(
+    listener: TcpListener,
+    policy: Policy,
+    gateway: Gateway,
+    access: crate::access::Access,
+) -> Result<()> {
     let mut stop = gateway.stop.clone();
     let mut tasks = JoinSet::new();
     loop {
@@ -264,7 +273,9 @@ pub async fn serve(listener: TcpListener, policy: Policy, gateway: Gateway) -> R
                     }
                     let permit = Arc::new(permit);
                     let gateway = gateway.clone();
+                    let access = access.clone();
                     tasks.spawn(async move {
+                        if !access.permits(&stream).await {return;}
                         let service = service::service_fn(move |request| {
                             let response = forward(request, gateway.clone(), policy, permit.clone());
                             async move { Ok::<_, Infallible>(response.await) }

@@ -1,5 +1,7 @@
 :root {
-  color-scheme: dark;
+  /* Chrome owns the rectangular window. Match its canvas at the corners. */
+  color-scheme: light dark;
+  background: Canvas;
   --bg: #0e131e;
   --tile: #182130;
   --line: #273244;
@@ -11,12 +13,16 @@
 * { box-sizing: border-box }
 [hidden] { display: none !important }
 body {
+  color-scheme: dark;
   margin: 0;
+  overflow: hidden;
+  border-radius: 20px;
+  border: 1px solid #29364b;
   width: 392px;
   height: 562px;
   display: flex;
   flex-direction: column;
-  background: var(--bg);
+  background: linear-gradient(155deg, #162238, transparent 34%), var(--bg);
   color: var(--text);
   font: 14px/1.4 "Segoe UI", Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -53,7 +59,7 @@ h1 { flex: 1; font-size: 16px; font-weight: 700; letter-spacing: 1px }
 h2 { font-size: 21px; line-height: 1.3; font-weight: 600; letter-spacing: -.5px }
 h3 { font-size: 15px; font-weight: 600 }
 .row, header, .metrics, nav, .segment, .search { display: flex; align-items: center; gap: 10px }
-header { padding: 0 16px 0 19px; height: 52px; flex: none; gap: 8px }
+header { padding: 0 12px 0 16px; height: 49px; flex: none; gap: 8px }
 .logo { width: 24px; height: 24px; stroke: none }
 .icon, .text { color: var(--blue); border: none; background: none; padding: 6px }
 .icon { color: var(--muted) }
@@ -63,7 +69,7 @@ header { padding: 0 16px 0 19px; height: 52px; flex: none; gap: 8px }
 .grow, main { min-width: 0; flex: 1 }
 .cut { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block }
 .sub { color: var(--muted); font-size: 13px }
-main { min-height: 0; padding: 0 16px 8px }
+main { min-height: 0; padding: 0 13px 9px }
 section { height: 100% }
 .scroll { min-height: 0; overflow-y: auto; scrollbar-color: #3a4960 transparent; scrollbar-width: thin }
 #home { display: flex; flex-direction: column }
@@ -73,7 +79,7 @@ section { height: 100% }
   border: 1px solid rgba(var(--tint), .20);
   border-radius: 18px;
   background: radial-gradient(ellipse at 86% 28%, rgba(var(--tint), .12), transparent 60%), #161f2f;
-  padding: 17px 17px 13px;
+  padding: 14px 15px 11px;
 }
 #hero[data-state="on"] { --accent: var(--mint); --tint: 70, 219, 175; background-color: #122229 }
 #hero[data-state="wait"] { --accent: #ffcd80; --tint: 246, 184, 104 }
@@ -91,13 +97,13 @@ section { height: 100% }
 }
 #power:hover:enabled, #power:focus-visible { color: #102135; background: var(--accent) }
 #power svg { width: 31px; height: 31px; stroke-width: 2 }
-.metrics { border-top: 1px solid rgba(var(--tint), .16); padding-top: 12px; margin-top: 15px; justify-content: space-between; gap: 4px }
+.metrics { border-top: 1px solid rgba(var(--tint), .16); padding-top: 10px; margin-top: 12px; justify-content: space-between; gap: 4px }
 .metrics span { display: inline-flex; align-items: center; gap: 5px }
 .metrics svg { color: var(--muted); width: 16px; height: 16px; stroke-width: 2.2 }
 .metrics span:nth-child(2) svg { color: var(--mint) }
 .metrics span:last-child svg { color: var(--blue) }
 .metrics b { font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums }
-.segment { background: #171f2d; border-radius: 12px; margin: 14px 0 12px; padding: 4px; gap: 3px }
+.segment { background: #171f2d; border-radius: 12px; margin: 11px 0 10px; padding: 4px; gap: 3px }
 .segment button { border: 0; flex: 1; padding: 7px; color: var(--muted); background: transparent; border-radius: 9px }
 .segment [aria-pressed=true] { background: #2a3b56; color: #d7e7ff }
 .search { position: relative; color: var(--muted) }
@@ -107,7 +113,7 @@ section { height: 100% }
 .tools { margin-bottom: 8px }
 #consent { padding-bottom: 5px }
 #consent .sub { font-size: 12px }
-#servers { flex: 1 }
+#servers { flex: 1; border-radius: 13px; overscroll-behavior: contain; scroll-padding: 6px; background: #121b2a; padding: 3px }
 .server { display: flex; align-items: center; padding: 0 10px; height: 43px; border-radius: 10px; gap: 10px }
 .server button { text-align: left; font-size: 14px; padding: 0; border: 0; background: transparent !important; height: 100% }
 .server button:disabled { opacity: 1 }
@@ -120,9 +126,9 @@ section { height: 100% }
 .failed { color: #ffabac }
 #empty { text-align: center; margin: auto; color: var(--muted) }
 #empty button { margin-top: 12px }
-nav { flex: none; height: 54px; border-top: 1px solid var(--line); padding: 0 12px; justify-content: space-around; background: #111926 }
-nav button { padding: 9px 10px; background: none; border: 0; color: var(--muted) }
-nav [aria-current], #settings[aria-pressed=true] { color: var(--blue); background: #1d2c44 }
+nav { flex: none; margin: 0 13px 12px; padding: 4px; background: #192334; border-radius: 14px; gap: 3px }
+nav button { flex: 1 1 auto; padding: 9px 8px; background: none; border: 0; color: var(--muted) }
+nav [aria-current], #settings[aria-pressed=true] { color: var(--blue); background: #293d5d }
 .page { padding: 8px 3px 16px }
 .page h2 { margin-bottom: 20px }
 .page label:not(.row) { display: block; margin: 0 0 8px }
@@ -140,3 +146,8 @@ summary { color: var(--blue); margin: 18px 0 10px; cursor: pointer; font-size: 1
 textarea { resize: vertical; font: 12px/1.5 monospace }
 #message { margin: 0 16px 9px; font-size: 13px; border-radius: 10px; padding: 9px 12px; background: #332735; color: #ffc0ba; overflow-wrap: anywhere }
 #offline p { margin-bottom: 20px }
+
+#guard { display: flex; align-items: center; gap: 5px; background: #31291e; color: #ffcf8d; padding: 10px 12px; margin: 0 16px 9px; font-size: 13px; border-radius: 12px }
+#guard .sub { font-size: 12px; color: #d3bda5 }
+#release { background: transparent; border-color: #796344; font-size: 12px; padding: 7px }
+#preferences p { margin-bottom: 12px }

@@ -1,5 +1,9 @@
 pub(super) fn english(text: &str) -> &str {
     match text {
+        "Нажмите на серверы, которые можно выбирать автоматически." => "Click the servers to include in automatic selection.",
+        "Добавьте EXE в «Приложения». Доступ есть только у разрешённых программ при включённом VPN." => "Add the EXE under Apps. Only approved programs can use the proxy while VPN is on.",
+        "Пинг" => "Latency",
+        "Не удалось подтвердить подпись обновления. Архив не принят." => "Could not verify the update signature. Archive rejected.",
         "Главная" => "Home",
         "Дополнительные настройки" => "Advanced settings",
         "Очистить поиск" => "Clear search",

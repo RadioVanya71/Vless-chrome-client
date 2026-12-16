@@ -59,6 +59,11 @@ jobs:
       - name: Build portable application
         shell: pwsh
         run: ./scripts/build-portable.ps1
+      - name: Audit Rust dependencies and the shipped Windows binaries
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: python scripts/audit-windows.py
       - name: Stage one folder per download
         id: package
         shell: pwsh
@@ -121,8 +126,10 @@ jobs:
     permissions:
       actions: read
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - name: Publish the tested Windows ZIP for a matching version tag
+      - name: Download the exact tested Windows artifact
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -133,5 +140,23 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Expand-Archive -LiteralPath $zip -DestinationPath verify
           if (!(Test-Path 'verify/VLESS-Chrome-Client-Windows-x64/vless-chrome-client.exe' -PathType Leaf)) { throw 'Missing client folder' }
-          gh release create "$env:GITHUB_REF_NAME" $zip --repo "$env:GITHUB_REPOSITORY" --verify-tag --generate-notes
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Sign release provenance using the workflow identity
+        id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: VLESS-Chrome-Client-Windows-x64.zip
+          create-storage-record: false
+      - name: Verify the tag and publish the archive with its signature
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          $zip = 'VLESS-Chrome-Client-Windows-x64.zip'
+          $signature = "$zip.sigstore.json"
+          Copy-Item -LiteralPath $env:BUNDLE -Destination $signature
+          $verifier = './verify/VLESS-Chrome-Client-Windows-x64/verifier'
+          gh attestation verify $zip --bundle $signature --custom-trusted-root "$verifier/trusted_root.jsonl" --repo "$env:GITHUB_REPOSITORY" --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/windows.yml" --source-ref "$env:GITHUB_REF" --deny-self-hosted-runners
+          if ($LASTEXITCODE) { throw 'Signature verification failed' }
+          gh release create "$env:GITHUB_REF_NAME" $zip $signature --repo "$env:GITHUB_REPOSITORY" --verify-tag --generate-notes
+          if ($LASTEXITCODE) { throw 'Release failed' }

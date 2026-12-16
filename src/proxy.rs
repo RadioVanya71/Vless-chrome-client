@@ -194,8 +194,25 @@ pub async fn bind_port(port: u16) -> Result<TcpListener> {
 pub async fn serve(
     listener: TcpListener,
     route: watch::Receiver<Route>,
+    stop: watch::Receiver<bool>,
+    traffic: Traffic,
+) -> Result<()> {
+    serve_guarded(
+        listener,
+        route,
+        stop,
+        traffic,
+        crate::access::Access::default(),
+    )
+    .await
+}
+
+pub(crate) async fn serve_guarded(
+    listener: TcpListener,
+    route: watch::Receiver<Route>,
     mut stop: watch::Receiver<bool>,
     traffic: Traffic,
+    access: crate::access::Access,
 ) -> Result<()> {
     let permits = Arc::new(Semaphore::new(512));
     let mut tasks = JoinSet::new();
@@ -210,7 +227,9 @@ pub async fn serve(
                 if let Ok(permit) = permits.clone().try_acquire_owned() {
                     let route = route.clone();
                     let counters = traffic.vpn.clone();
+                    let access = access.clone();
                     tasks.spawn(async move {
+                        if !access.permits(&stream).await {return;}
                         let _permit = permit;
                         connection(stream, route, counters).await;
                     });

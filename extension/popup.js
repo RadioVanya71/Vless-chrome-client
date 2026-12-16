@@ -78,6 +78,7 @@ function load() {
   }).catch(() => {
     state = undefined;
     switchTab("offline");
+    chrome.storage.local.get("armed").then(({armed}) => { $("guard").hidden = !armed; });
     showMessage("");
   });
   return refreshing;
@@ -208,6 +209,8 @@ function render() {
   $("check").disabled = checking || !ready || !servers.length;
   $("check").querySelector("span").textContent = checking ? "Проверка…" : "Проверить";
   if (document.activeElement !== $("mode") || !pending) $("mode").value = browser.mode;
+  $("guard").hidden = !browser.blocked;
+  $("kill").checked = browser.kill;
   $("autostart").checked = browser.autostart;
   $("explain").textContent = notes[browser.mode];
   $("add").textContent = browser.mode === "except" ? "В исключения" : "Добавить в VPN";
@@ -269,6 +272,13 @@ document.querySelectorAll("[data-mode]").forEach(node => {
 });
 $("settings").onclick = () => switchTab(tab === "preferences" ? "home" : "preferences");
 $("show").onclick = () => send("show_client");
+$("kill").onchange = () => send("mode", {kill: $("kill").checked});
+$("release").onclick = async () => {
+  const result = await chrome.runtime.sendMessage({command: "release"});
+  if (result.error || result.problem) return showMessage(result.error || result.problem);
+  $("guard").hidden = true;
+  if (state) await load();
+};
 $("autostart").onchange = () => send("mode", {autostart: $("autostart").checked});
 $("retry").onclick = () => act(() => {});
 $("power").onclick = () => {

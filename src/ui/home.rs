@@ -62,21 +62,28 @@ fn summary(
     } else {
         (s.status.as_str(), ERROR)
     };
-    ui.spacing_mut().item_spacing.y = 4.;
-    let large = ui.available_width() > 215.;
-    ui.add(
-        egui::Label::new(
-            RichText::new(tr(ui.ctx(), status))
-                .size(if large && status.chars().count() < 22 {
-                    22.
-                } else {
-                    17.
-                })
-                .strong()
-                .color(tone(ui.ctx(), color)),
-        )
-        .wrap(),
-    );
+    ui.spacing_mut().item_spacing.y = 5.;
+    let large = ui.available_width() > 235.;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 7.;
+        let (dot, _) = ui.allocate_exact_size(egui::vec2(9., 10.), egui::Sense::hover());
+        let ink = tone(ui.ctx(), if color == TEXT { MUTED } else { color });
+        ui.painter().circle_filled(dot.center(), 4., ink);
+        ui.add(egui::Label::new(RichText::new(tr(ui.ctx(), status)).size(14.).color(ink)).wrap());
+        if connected && large && !pending {
+            let elapsed = model::now().saturating_sub(s.last_switch.unwrap_or_else(model::now));
+            muted(
+                ui,
+                format!(
+                    " ·  {}   ·   {:02}:{:02}:{:02}",
+                    ms(latency),
+                    elapsed / 3600,
+                    elapsed / 60 % 60,
+                    elapsed % 60
+                ),
+            );
+        }
+    });
     let name = selected.unwrap_or_else(|| {
         tr(
             ui.ctx(),
@@ -87,9 +94,17 @@ fn summary(
             },
         )
     });
-    ui.add(egui::Label::new(RichText::new(name).color(tone(ui.ctx(), MUTED)).size(14.)).truncate())
-        .on_hover_text(name);
-    if connected {
+    ui.add(
+        egui::Label::new(
+            RichText::new(name)
+                .color(tone(ui.ctx(), TEXT))
+                .size(if large { 22. } else { 18. })
+                .strong(),
+        )
+        .truncate(),
+    )
+    .on_hover_text(name);
+    if connected && (!large || pending) {
         let elapsed = model::now().saturating_sub(s.last_switch.unwrap_or_else(model::now));
         muted(
             ui,
@@ -122,7 +137,7 @@ fn actions(ui: &mut egui::Ui, s: &State, cmds: &mut Vec<Command>, connected: boo
                 tr(ui.ctx(), "Открыть"),
                 s.config.settings.browser.label()
             );
-            if ui.link(label).clicked() {
+            if ui.link(RichText::new(label).size(13.)).clicked() {
                 cmds.push(Command::Chrome);
             }
         }
@@ -249,37 +264,23 @@ pub(super) fn show(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) ->
         .fill(tone(ui.ctx(), SURFACE))
         .stroke(egui::Stroke::new(1_f32, tone(ui.ctx(), BORDER)))
         .corner_radius(16.)
-        .inner_margin(if compact { 10. } else { 16. });
+        .inner_margin(if compact { 10. } else { 14. });
     panel.show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.spacing_mut().item_spacing = if compact {
             egui::vec2(6., 6.)
         } else {
-            egui::vec2(12., 12.)
+            egui::vec2(12., 10.)
         };
         ui.horizontal(|ui| {
-            if !compact {
-                let ink = if pending {
-                    WARN
-                } else if connected {
-                    GOOD
-                } else if s.desired {
-                    WARN
-                } else {
-                    ACCENT
-                };
-                shield(ui, ink, connected && !pending, false);
-            }
-            let right = if compact { 178. } else { 186. };
+            let right = if compact { 168. } else { 182. };
             let left = ui.available_width() - right - ui.spacing().item_spacing.x;
             ui.allocate_ui_with_layout(
                 egui::vec2(left, 64.),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.set_width(left);
-                    if !connected {
-                        ui.add_space(8.);
-                    }
+                    ui.add_space(4.);
                     summary(ui, s, name.as_deref(), latency, connected, pending);
                 },
             );
@@ -340,7 +341,12 @@ pub(super) fn show(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) ->
                 cmds.push(Command::Save);
             }
         });
-        if s.config.mode == Mode::Backup && !s.config.can_connect() {
+        if count == 0 && s.config.mode == Mode::Automatic {
+            muted(
+                ui,
+                "Нажмите на серверы, которые можно выбирать автоматически.",
+            );
+        } else if s.config.mode == Mode::Backup && !s.config.can_connect() {
             muted(ui, "Отметьте основной сервер в столбце «Авто».");
         }
     }

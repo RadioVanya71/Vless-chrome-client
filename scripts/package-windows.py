@@ -82,6 +82,9 @@ def main():
         for name in ("ARCHITECTURE.md", "VALIDATION.md", "WINDOWS-CHECKLIST.md"):
             shutil.copy2(ROOT / "docs" / name, app / "docs" / name)
         shutil.copytree(ROOT / "extension", app / "extension")
+        (app / "verifier").mkdir()
+        for name in ("gh.exe", "LICENSE", "trusted_root.jsonl"):
+            shutil.copyfile(ROOT / "runtime/verifier" / name, app / "verifier" / name)
         package_licenses(ROOT / "licenses", app / "licenses")
 
         checksums = []

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import subprocess
+import socket
 import sys
 import tempfile
 import time
@@ -77,12 +78,36 @@ def routing(page, port):
     }""", arg=port, timeout=12000)
 
 
+def verify_ports(page, expected=None):
+    # Only the selected gateway is allowed to be listening. This test process
+    # isn't an approved browser and must never receive a proxy response.
+    for _ in range(50):
+        opened = []
+        for port in (10808, 10809, 10810, 10811):
+            with socket.socket() as client:
+                client.settimeout(.4)
+                if client.connect_ex(("127.0.0.1", port)) == 0:
+                    opened.append(port)
+                    if port == expected:
+                        client.settimeout(3)
+                        try:
+                            client.sendall(b"GET http://browser.vless.test/ HTTP/1.1\r\nHost: browser.vless.test\r\n\r\n")
+                            assert not client.recv(1), "Unauthorized process received a response"
+                        except ConnectionError:
+                            pass
+        if opened == ([] if expected is None else [expected]):
+            return
+        page.wait_for_timeout(100)
+    raise AssertionError((expected, opened))
+
+
 def verify(context, page):
     page.goto(origin + "popup.html")
     page.set_default_timeout(20000)
     page.locator("#empty").wait_for()
     assert (folder / "VlessChromeClient/native-session.dpapi").exists()
     routing(page, 0)
+    verify_ports(page)
     page.click("#power")
     if not trusted:
         # First use the actual shipping client. A private CA must not be trusted.
@@ -122,7 +147,14 @@ def verify(context, page):
     page.click("#power")
     expect(page.locator("#status")).to_have_text("Подключено", timeout=45000)
     routing(page, 10809)
+    verify_ports(page, 10809)
     assert page.evaluate("document.body.scrollWidth <= 392 && document.body.scrollHeight <= 562")
+    assert page.evaluate("""() => {
+        const panel = getComputedStyle(document.body);
+        const nav = document.querySelector("nav").getBoundingClientRect();
+        return parseFloat(panel.borderRadius) >= 16 && panel.overflow === "hidden"
+          && nav.left > 0 && nav.bottom < document.body.clientHeight;
+    }""")
     page.mouse.move(2, 2)
     page.locator("body").screenshot(path=root / "dist/Chrome-panel.png")
 
@@ -147,8 +179,10 @@ def verify(context, page):
     page.locator("#domains p").wait_for()
     page.select_option("#mode", "selected")
     routing(page, 10810)
+    verify_ports(page, 10810)
     page.select_option("#mode", "except")
     routing(page, 10811)
+    verify_ports(page, 10811)
     page.click("nav [data-tab=home]")
     page.click("#power")
     routing(page, 0)
@@ -156,7 +190,29 @@ def verify(context, page):
     page.click("#settings")
     expect(page.locator("#version")).to_contain_text("В фоне")
     assert page.evaluate("chrome.storage.local.get(null)") == {"mode": "except"}
-    print("Manual and automatic modes, subscription refresh, proxy ports and WebRTC restore passed")
+    verify_ports(page)
+    print("Manual and automatic modes, individual ports, unauthorized process refusal and WebRTC restore passed")
+    # Simulate the authenticated pipe disappearing, while keeping the browser
+    # running. The extension must retain protection, including on popup open.
+    page.click("nav [data-tab=home]")
+    page.click("#power")
+    expect(page.locator("#status")).to_have_text("Подключено", timeout=45000)
+    routing(page, 10811)
+    session = folder / "VlessChromeClient/native-session.dpapi"
+    saved = session.with_suffix(".held")
+    session.rename(saved)
+    try:
+        page.wait_for_function("""async () => {
+            const p = await chrome.proxy.settings.get({incognito:false});
+            return p.value.mode === 'pac_script' && p.value.pacScript?.mandatory === true
+              && p.levelOfControl === 'controlled_by_this_extension';
+        }""")
+        expect(page.locator("#guard")).to_be_visible(timeout=20000)
+        page.click("#release")
+        routing(page, 0)
+        print("Chrome confirmed mandatory kill switch and offline release")
+    finally:
+        saved.rename(session)
 
 
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp, ExitStack() as stack:

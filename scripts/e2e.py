@@ -220,6 +220,9 @@ def main(qq_peer=None, trust_windows_ca=False):
                             env['VLESS_TEST_URI'].replace('fp=chrome', 'fp=firefox') + '#FR Франция',
                             env['VLESS_TEST_VISION_URI'].replace('fp=chrome', 'fp=firefox') + '#GB Великобритания']
                 web.panel_subscription = '\n'.join(profiles).encode()
+                from playwright.sync_api import sync_playwright
+                with sync_playwright() as pw:
+                    env['VLESS_PANEL_BROWSER'] = pw.chromium.executable_path
                 env.update(PYTHONUTF8='1', VLESS_PANEL_PYTHON=sys.executable,
                            VLESS_PANEL_HOME=str(folder / 'trusted-panel'))
                 subprocess.run([sys.executable, 'tests/chrome-panel.py'], cwd=root,
