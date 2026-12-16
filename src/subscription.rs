@@ -989,6 +989,11 @@ fn subscription_client(
         Some(ca) => builder.add_root_certificate(ca),
         None => builder,
     };
+    #[cfg(all(test, windows))]
+    let builder = match crate::panel_fixture::CA.get() {
+        Some(ca) => builder.add_root_certificate(ca.clone()),
+        None => builder,
+    };
     builder
         .build()
         .map_err(|_| anyhow::anyhow!("Не удалось подготовить загрузку подписки"))

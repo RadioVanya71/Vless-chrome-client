@@ -18,3 +18,7 @@ pub mod subscription;
 pub mod traffic;
 pub mod ui;
 pub mod updates;
+
+#[cfg(all(test, windows))]
+#[path = "../tests/support/panel.rs"]
+mod panel_fixture;

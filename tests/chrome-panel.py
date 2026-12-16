@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import winreg
@@ -14,6 +15,7 @@ from playwright.sync_api import sync_playwright, expect
 
 if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
     raise RuntimeError("Run only on a fresh Windows GitHub-hosted runner")
+trusted = "--trusted-fixture" in sys.argv
 root = Path(__file__).resolve().parents[1]
 app = root / "dist/portable/VLESS-Chrome-Client-Windows-x64"
 ext = app / "extension"
@@ -45,17 +47,18 @@ def bridge(name, manifest_path):
 
 def prepare(folder):
     data = folder / "VlessChromeClient"
-    data.mkdir()
+    data.mkdir(exist_ok=True)
     # Provide a private, local HTTPS probe. The user-facing popup imports the subscription.
     settings = dict(probe_url=local + "/generate_204", auto_updates=False, interval_secs=60)
     env = dict(os.environ, LOCALAPPDATA=str(folder), FIXTURE=json.dumps(dict(settings=settings)))
-    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", """
+    if not trusted:
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", """
         $ErrorActionPreference = 'Stop'
         Add-Type -AssemblyName System.Security
         $data = [Text.Encoding]::UTF8.GetBytes($env:FIXTURE)
         $sealed = [Security.Cryptography.ProtectedData]::Protect($data, $null, 'CurrentUser')
         [IO.File]::WriteAllBytes((Join-Path $env:LOCALAPPDATA 'VlessChromeClient/config.dpapi'), $sealed)
-    """], env=env, check=True, timeout=25)
+        """], env=env, check=True, timeout=25)
     path = folder / "bridge.json"
     path.write_text(json.dumps(dict(name=host, description="CI fixture", type="stdio",
                                     path=str(app / "vless-native-host.exe"),
@@ -78,8 +81,29 @@ def verify(context, page):
     page.goto(origin + "popup.html")
     page.set_default_timeout(20000)
     page.locator("#empty").wait_for()
+    assert (folder / "VlessChromeClient/native-session.dpapi").exists()
     routing(page, 0)
     page.click("#power")
+    if not trusted:
+        # First use the actual shipping client. A private CA must not be trusted.
+        page.fill("#link", local + "/panel-subscription")
+        page.click("#send")
+        expect(page.locator("#notice")).to_contain_text("Не удалось", timeout=25000)
+        page.fill("#link", os.environ["VLESS_TEST_VISION_URI"] + "#NL Test")
+        page.click("#send")
+        expect(page.locator("#notice")).to_contain_text("Загружено", timeout=8000)
+        page.click("nav [data-tab=home]")
+        expect(page.locator(".server")).to_have_count(1)
+        page.click("#power")
+        routing(page, 10809)
+        expect(page.locator("#power")).to_have_attribute("aria-label", "Отключить")
+        expect(page.locator("#status")).not_to_have_text("Подключено")
+        page.click("#power")
+        routing(page, 0)
+        page.click("#settings")
+        expect(page.locator("#version")).to_contain_text("В фоне")
+        print("Packaged client launched from the panel, rejected untrusted HTTPS, imported a local link and disconnected")
+        return
     page.fill("#link", local + "/panel-subscription")
     page.click("#send")
     expect(page.locator("#notice")).to_contain_text("Загружено", timeout=25000)
@@ -94,6 +118,7 @@ def verify(context, page):
     page.fill("#search", "")
     page.click("#check")
     page.locator(".measured").first.wait_for(timeout=45000)
+    expect(page.locator("#check")).to_be_enabled(timeout=45000)
     page.click("#power")
     expect(page.locator("#status")).to_have_text("Подключено", timeout=45000)
     routing(page, 10809)
@@ -109,6 +134,7 @@ def verify(context, page):
     print("Chrome loaded the HTTPS marker through the packaged extension and VLESS peer")
     page.click("#power")
     routing(page, 0)
+    expect(page.locator("#status")).to_have_text("Отключено")
     page.click("[data-mode=Automatic]")
     page.locator("#bulk").wait_for()
     if not page.locator(".server input:checked").count():
@@ -134,14 +160,14 @@ def verify(context, page):
 
 
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp, ExitStack() as stack:
-    folder = Path(temp)
+    folder = Path(os.environ["VLESS_PANEL_HOME"]) if trusted else Path(temp)
     manifest_path = prepare(folder)
     for name in ("Chromium", r"Google\Chrome"):
         stack.enter_context(bridge(name, manifest_path))
     with sync_playwright() as pw:
         browser = pw.chromium.launch_persistent_context(
-            folder / "browser", channel="chromium", headless=True,
-            env=dict(os.environ, LOCALAPPDATA=temp),
+            Path(temp) / "browser", channel="chromium", headless=True,
+            env=dict(os.environ, LOCALAPPDATA=str(folder)),
             viewport=dict(width=392, height=562),
             args=[f"--disable-extensions-except={ext}", f"--load-extension={ext}"],
             ignore_default_args=["--disable-extensions"])
@@ -152,13 +178,13 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp, ExitStack(
             verify(browser, page)
             assert not errors, errors
         except Exception:
-            print("Panel", page.locator("body").inner_text(timeout=3000)[:450], errors)
+            print("Panel", ascii(page.locator("body").inner_text(timeout=3000)[:450]), errors)
             raise
         finally:
             browser.close()
     session = folder / "VlessChromeClient/native-session.dpapi"
     # Browser exit may terminate the entire native process job on Windows.
-    for _ in range(35):
+    for _ in range(0 if trusted else 35):
         if not session.exists():
             break
         time.sleep(1)

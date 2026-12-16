@@ -220,9 +220,17 @@ def main(qq_peer=None, trust_windows_ca=False):
                             env['VLESS_TEST_URI'].replace('fp=chrome', 'fp=firefox') + '#FR Франция',
                             env['VLESS_TEST_VISION_URI'].replace('fp=chrome', 'fp=firefox') + '#GB Великобритания']
                 web.panel_subscription = '\n'.join(profiles).encode()
+                env.update(PYTHONUTF8='1', VLESS_PANEL_PYTHON=sys.executable,
+                           VLESS_PANEL_HOME=str(folder / 'trusted-panel'))
+                subprocess.run([sys.executable, 'tests/chrome-panel.py'], cwd=root,
+                               env=env, check=True, timeout=110)
                 with trust_test_ca(peer_ca):
-                    subprocess.run([sys.executable, 'tests/chrome-panel.py'], cwd=root,
-                                   env=env, check=True, timeout=220)
+                    subprocess.run(['cargo', 'test', '--locked', '--lib',
+                                    'panel_fixture::chrome_with_local_ca',
+                                    '--', '--ignored', '--exact', '--nocapture'],
+                                   cwd=root, env=env, check=True, timeout=225)
+                    if not (root / 'dist/Chrome-panel.png').is_file():
+                        raise RuntimeError('Chromium panel fixture did not run')
                 return
             if qq_peer is not None:
                 subprocess.run(['cargo', 'test', '--locked', '--test', 'e2e', 'reality_and_vision_through_gateway',
