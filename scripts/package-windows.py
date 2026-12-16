@@ -93,8 +93,11 @@ def main():
             registration = registration.replace("bmpdgpekoecdllipaagnmnmgipmfpphk", store_id)
         (app / "register-browser.ps1").write_text(registration, encoding="utf-8")
         (app / "docs").mkdir()
-        for name in ("ARCHITECTURE.md", "VALIDATION.md", "WINDOWS-CHECKLIST.md"):
+        for name in ("ARCHITECTURE.md", "VALIDATION.md", "WINDOWS-CHECKLIST.md",
+                     "HOME.png", "GUIDE.md", "CHROME-STORE.md"):
             shutil.copy2(ROOT / "docs" / name, app / "docs" / name)
+        for notes in (ROOT / "docs").glob("RELEASE-v*.md"):
+            shutil.copyfile(notes, app / "docs" / notes.name)
         shutil.copytree(ROOT / "extension", app / "extension")
         (app / "verifier").mkdir()
         for name in ("gh.exe", "LICENSE", "trusted_root.jsonl"):

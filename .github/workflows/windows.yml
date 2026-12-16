@@ -81,6 +81,11 @@ jobs:
           foreach ($file in 'vless-chrome-client.exe','xray.exe','sing-box.exe','extension/manifest.json','SHA256SUMS.txt') {
             if (!(Test-Path -LiteralPath "$app/$file" -PathType Leaf)) { throw "Missing $file" }
           }
+          foreach ($file in 'xray.exe','sing-box.exe','verifier/gh.exe','verifier/trusted_root.jsonl') {
+            if ((Get-FileHash "$app/$file").Hash -ne (Get-FileHash "runtime/$file").Hash) {
+              throw "Unexpected file in package: $file"
+            }
+          }
       - name: Check packaged native host and message framing
         shell: pwsh
         run: python tests/host-messages.py
@@ -125,7 +130,7 @@ jobs:
 
   release:
     needs: windows
-    if: github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name == needs.windows.outputs.tag
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' && github.ref_name == needs.windows.outputs.tag
     runs-on: windows-latest
     permissions:
       actions: read
@@ -162,5 +167,25 @@ jobs:
           $verifier = './verify/VLESS-Chrome-Client-Windows-x64/verifier'
           gh attestation verify $zip --bundle $signature --custom-trusted-root "$verifier/trusted_root.jsonl" --repo "$env:GITHUB_REPOSITORY" --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/windows.yml" --source-ref "$env:GITHUB_REF" --deny-self-hosted-runners
           if ($LASTEXITCODE) { throw 'Signature verification failed' }
-          gh release create "$env:GITHUB_REF_NAME" $zip $signature --repo "$env:GITHUB_REPOSITORY" --verify-tag --generate-notes
+          $originalToken = $env:GH_TOKEN
+          try {
+            Remove-Item Env:GH_TOKEN
+            $env:GH_NO_UPDATE_NOTIFIER = '1'
+            $env:GH_PROMPT_DISABLED = '1'
+            & "$verifier/gh.exe" attestation verify $zip --bundle $signature --custom-trusted-root "$verifier/trusted_root.jsonl" --repo "$env:GITHUB_REPOSITORY" --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/windows.yml" --source-ref "$env:GITHUB_REF" --deny-self-hosted-runners
+            if ($LASTEXITCODE) { throw 'Client-side verification failed' }
+          } finally {
+            $env:GH_TOKEN = $originalToken
+          }
+          $tag = $env:GITHUB_REF_NAME
+          $ref = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha'
+          if ($LASTEXITCODE) { throw 'Unable to verify tag' }
+          if ($ref -ne $env:GITHUB_SHA) {
+            $ref = gh api "repos/$env:GITHUB_REPOSITORY/commits/$tag" --jq '.sha'
+            if ($LASTEXITCODE -or $ref -ne $env:GITHUB_SHA) { throw 'Tag changed during build' }
+          }
+          $notes = "./verify/VLESS-Chrome-Client-Windows-x64/docs/RELEASE-$tag.md"
+          $notesArgs = @('--generate-notes')
+          if (Test-Path -LiteralPath $notes -PathType Leaf) { $notesArgs = @('--notes-file', $notes) }
+          gh release create $tag $zip $signature --repo "$env:GITHUB_REPOSITORY" --verify-tag --title "VLESS Chrome Client $tag" @notesArgs
           if ($LASTEXITCODE) { throw 'Release failed' }

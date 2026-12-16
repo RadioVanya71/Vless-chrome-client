@@ -1,4 +1,4 @@
-# Приёмка Windows 10/11 и Velvet VPN
+# Проверка VLESS Chrome Client в Windows 10 и 11
 
 ## Запуск от обычного пользователя
 

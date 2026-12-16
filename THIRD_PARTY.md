@@ -1,6 +1,6 @@
 # Third-party components
 
-The portable ZIP ships the original MIT Rust client and two unmodified upstream network cores. They are separate processes configured via stdin. The ZIP includes the upstream notices and the pinned source archives in `core-sources/`. Go and other embedded dependencies retain their own licenses.
+The portable ZIP ships the original MIT Rust client and two network cores compiled from pinned upstream sources with dependency updates. They are separate processes configured via stdin. The ZIP includes upstream notices and the corresponding sources with updated go.mod and go.sum, module inventories and the Windows build script in `core-sources/`. The GitHub CLI verifier is also rebuilt from source. Go and other embedded dependencies retain their own licenses.
 
 - Xray-core 26.11.9, MPL-2.0. [Source and license](https://github.com/XTLS/Xray-core/tree/v26.11.9)
 - sing-box 1.14.9, GPL-3.0-or-later. The full GPL text is included in `licenses/GPL-3.0.txt`. [Source and license](https://github.com/SagerNet/sing-box/tree/v1.14.9)

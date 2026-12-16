@@ -59,9 +59,10 @@ with tempfile.TemporaryDirectory() as folder:
         except Exception as error:
             findings = True
             print(f"::warning::{audit.__name__} failed to complete: {error}")
-    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as report:
-        report.write("### Windows dependency audit\n")
-        report.write("Review required. See the dependency audit step. Release blocked." if findings
-                     else "RustSec and govulncheck completed without reported vulnerabilities.")
-    if findings and os.environ.get("GITHUB_REF_TYPE") == "tag":
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as report:
+            report.write("### Windows dependency audit\n")
+            report.write("Review required. See the dependency audit step. Release blocked." if findings
+                         else "RustSec and govulncheck completed without reported vulnerabilities.")
+    if findings:
         raise SystemExit("Unresolved dependency reports or incomplete scan")
