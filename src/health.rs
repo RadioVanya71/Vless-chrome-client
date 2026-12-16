@@ -39,6 +39,8 @@ pub(crate) struct Sample {
     pub id: Uuid,
     pub result: std::result::Result<(f64, crate::model::VerifiedRoute), String>,
     pub checked_at: u64,
+    pub location: Option<crate::geography::Location>,
+    pub geo_checked: bool,
     pub permit: tokio::sync::OwnedSemaphorePermit,
 }
 
@@ -275,7 +277,7 @@ fn https_url(input: &str) -> Result<url::Url> {
     Ok(url)
 }
 
-fn proxy_client(
+pub(crate) fn proxy_client(
     ep: &Endpoint,
     timeout: u64,
     builder: reqwest::ClientBuilder,
@@ -506,7 +508,7 @@ pub fn short_reason(reason: &str) -> &'static str {
 pub(crate) async fn round(
     paths: CorePaths,
     plan: compatibility::Plan,
-    servers: Vec<Server>,
+    servers: Vec<(Server, bool)>,
     settings: Settings,
     limiter: Arc<Semaphore>,
     tx: mpsc::Sender<(u64, Sample)>,
@@ -514,7 +516,7 @@ pub(crate) async fn round(
 ) {
     let plan = Arc::new(plan);
     let concurrency = settings.concurrency;
-    stream::iter(servers.into_iter().map(|s| {
+    stream::iter(servers.into_iter().map(|(s, geo_checked)| {
         let paths = paths.clone();
         let plan = plan.clone();
         let settings = settings.clone();
@@ -524,8 +526,12 @@ pub(crate) async fn round(
                 .acquire_owned()
                 .await
                 .expect("probe limiter stays open");
+            let mut location = None;
             let work = async {
                 let (mut core, result, route) = plan.connect(&paths, &s, &settings).await?;
+                if geo_checked {
+                    location = crate::geography::lookup(&core.endpoint, &settings).await;
+                }
                 core.stop().await;
                 Ok::<_, anyhow::Error>((result, route))
             };
@@ -538,6 +544,8 @@ pub(crate) async fn round(
             // another slow probe can take it (especially at concurrency 1).
             Sample {
                 id: s.id,
+                location,
+                geo_checked,
                 result,
                 checked_at: crate::model::now(),
                 permit,

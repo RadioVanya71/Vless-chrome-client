@@ -1,6 +1,6 @@
 //! One async owner of cores, probes and subscription updates. UI never blocks on network I/O.
 use crate::{
-    chrome, config, health,
+    chrome, config, geography, health,
     http_proxy::{self, Gateway, Policy},
     model::{self, ImportFeedback, Mode, RefreshFeedback, Server, State, Subscription},
     native,
@@ -39,7 +39,25 @@ pub enum Command {
 }
 type ImportResult = (Option<Subscription>, anyhow::Result<ImportReport>);
 type Import = JoinHandle<Vec<ImportResult>>;
-type Connection = JoinHandle<anyhow::Result<health::compatibility::Connection>>;
+type Connection = JoinHandle<
+    anyhow::Result<(
+        health::compatibility::Connection,
+        Option<geography::Location>,
+    )>,
+>;
+
+fn remember_exit(s: &mut State, id: Uuid) -> bool {
+    if s.config.mode != Mode::Automatic {
+        return false;
+    }
+    let location = s.quality.get(&id).and_then(|v| v.location.clone());
+    let before = s.config.auto_memory.clone();
+    s.config
+        .auto_memory
+        .remember(s.config.settings.auto_options, id, location);
+    before != s.config.auto_memory
+}
+
 fn verify_browser(port: u16, settings: model::Settings) -> JoinHandle<health::Measurement> {
     tokio::spawn(async move {
         let endpoint = proxy::Endpoint {
@@ -349,6 +367,7 @@ pub(crate) async fn run_with_browser(
     }
     let mut paths = CorePaths::alongside_xray(path);
     paths.verify().await;
+    let mut previous_mode = state.lock().unwrap().config.mode;
     let mut previous_core = state.lock().unwrap().config.settings.core;
     {
         let mut s = state.lock().unwrap();
@@ -379,6 +398,7 @@ pub(crate) async fn run_with_browser(
     };
     let mut active: Option<(Server, Core)> = None;
     let mut switching: Option<(Server, Connection)> = None;
+    let mut considering_since: Option<Instant> = None;
     let mut round: Option<JoinHandle<()>> = None;
     let mut importer: Option<Import> = None;
     let mut manual_import = false;
@@ -436,6 +456,7 @@ pub(crate) async fn run_with_browser(
                     open_browser = !s.config.settings.main_chrome
                         && (matches!(connect, Command::ConnectBrowser)
                             || s.config.settings.launch_chrome);
+                    s.auto_blocked = false;
                     s.desired = true;
                     s.released = false;
                     s.status = "Проверка подключения…".into();
@@ -462,6 +483,8 @@ pub(crate) async fn run_with_browser(
                 }
                 let mut s = state.lock().unwrap();
                 s.desired = false;
+                considering_since = None;
+                s.auto_blocked = false;
                 s.released = true;
                 s.last_switch = None;
                 s.current = None;
@@ -743,6 +766,14 @@ pub(crate) async fn run_with_browser(
             }
             .into();
         }
+        let entered_auto = previous_mode != cfg.mode && geography::enabled(&cfg);
+        if previous_mode != cfg.mode {
+            if let Some((_, task)) = switching.take() {
+                task.abort();
+            }
+            state.lock().unwrap().auto_blocked = false;
+            previous_mode = cfg.mode;
+        }
         let now = model::now();
         let hidden_primary = cfg.mode == Mode::Manual
             && cfg.settings.hide_lte
@@ -755,11 +786,11 @@ pub(crate) async fn run_with_browser(
                 s.id == server.id && s.same_endpoint(server) && (cfg.mode == Mode::Manual || s.auto)
             })
         };
-        // An already verified manual connection remains valid if explicitly
-        // enabled for automatic use. Changing mode alone must not tear it down.
+        // A manual connection has no verified exit. Entering a geographic
+        // policy must pass the same checks as a fresh automatic connection.
         if active
             .as_ref()
-            .is_some_and(|(s, _)| hidden_primary || !allowed(s))
+            .is_some_and(|(s, _)| entered_auto || hidden_primary || !allowed(s))
         {
             close_route(&route_tx);
             if let Some((_, task)) = active_probe.take() {
@@ -800,6 +831,8 @@ pub(crate) async fn run_with_browser(
                 id,
                 result,
                 checked_at,
+                location,
+                geo_checked,
                 permit,
             } = sample;
             if e == epoch && result.is_ok() {
@@ -825,10 +858,12 @@ pub(crate) async fn run_with_browser(
                         s.config.verified.insert(id, route);
                         ms
                     });
-                    s.quality
-                        .entry(id)
-                        .or_default()
-                        .record_probe(ms, checked_at, &cfg.settings);
+                    let quality = s.quality.entry(id).or_default();
+                    if geo_checked && ms.is_ok() {
+                        quality.location = location;
+                        quality.located_at = Some(checked_at);
+                    }
+                    quality.record_probe(ms, checked_at, &cfg.settings);
                 }
             }
         }
@@ -879,10 +914,12 @@ pub(crate) async fn run_with_browser(
         if switching.as_ref().is_some_and(|(_, j)| j.is_finished()) {
             let (server, j) = switching.take().unwrap();
             match j.await {
-                Ok(Ok((mut core, measurement, verified))) => {
+                Ok(Ok(((mut core, measurement, verified), location))) => {
                     let still_selected = {
                         let s = state.lock().unwrap();
                         s.desired
+                            && s.config.mode == cfg.mode
+                            && s.config.settings.auto_options == cfg.settings.auto_options
                             && (s.config.mode != Mode::Manual
                                 || s.config.primary == Some(server.id))
                             && s.config.visible_servers().any(|old| {
@@ -895,8 +932,33 @@ pub(crate) async fn run_with_browser(
                         core.stop().await;
                         continue;
                     }
+                    // Check the actual exit of this freshly started core before
+                    // publishing it. Cached samples are only for ranking.
+                    if cfg.mode == Mode::Automatic
+                        && !cfg.auto_memory.permits(
+                            cfg.settings.auto_options,
+                            server.id,
+                            location.as_ref(),
+                        )
+                    {
+                        core.stop().await;
+                        let mut s = state.lock().unwrap();
+                        let quality = s.quality.entry(server.id).or_default();
+                        quality.location = location;
+                        quality.located_at = Some(now);
+                        quality.cooldown_until = now + 60;
+                        if s.current.is_none() {
+                            s.auto_blocked = true;
+                        } else {
+                            s.status = connection_status(false).into();
+                        }
+                        s.event("Авто: выход не соответствует ограничению по стране");
+                        next_check = Instant::now();
+                        continue;
+                    }
                     manual_retry = None;
-                    let changed = open_browser || cfg.verified.get(&server.id) != Some(&verified);
+                    let mut changed =
+                        open_browser || cfg.verified.get(&server.id) != Some(&verified);
                     let generation = route_tx.borrow().generation + 1;
                     route_tx.send_replace(Route {
                         endpoint: Some(core.endpoint.clone()),
@@ -905,6 +967,15 @@ pub(crate) async fn run_with_browser(
                     {
                         let mut s = state.lock().unwrap();
                         s.config.verified.insert(server.id, verified);
+                        s.auto_blocked = false;
+                        if cfg.mode == Mode::Automatic {
+                            let q = s.quality.entry(server.id).or_default();
+                            q.location = location;
+                            q.located_at = geography::enabled(&cfg).then_some(now);
+                            if !open_browser {
+                                changed |= remember_exit(&mut s, server.id);
+                            }
+                        }
                         s.current = Some(server.id);
                         s.core = Some(core.kind);
                         s.last_switch = Some(now);
@@ -923,7 +994,9 @@ pub(crate) async fn run_with_browser(
                             s.event(connection_status(false));
                         }
                     }
-                    active = Some((server, core));
+                    if let Some((_, mut old)) = active.replace((server, core)) {
+                        old.stop().await;
+                    }
                     if changed {
                         save(&state, &dir);
                     }
@@ -955,7 +1028,12 @@ pub(crate) async fn run_with_browser(
                         s.desired = false;
                         open_browser = false;
                     }
-                    s.status = "Не удалось подтвердить доступ через VPN".into();
+                    s.status = if s.current.is_some() {
+                        connection_status(false)
+                    } else {
+                        "Не удалось подтвердить доступ через VPN"
+                    }
+                    .into();
                     s.event(&format!("Ошибка подключения: {reason}"));
                     next_check = Instant::now();
                 }
@@ -972,15 +1050,34 @@ pub(crate) async fn run_with_browser(
                     }
                     close_route(&route_tx);
                     let mut s = state.lock().unwrap();
-                    s.quality.entry(server.id).or_default().failure_streak =
-                        cfg.settings.bad_checks;
+                    let q = s.quality.entry(server.id).or_default();
+                    q.failure_streak = cfg.settings.bad_checks;
+                    q.cooldown_until = now + cfg.settings.cooldown_secs;
                     s.event("Процесс ядра завершился");
                     next_check = Instant::now();
                 }
             }
             let choice = {
                 let s = state.lock().unwrap();
-                selection::choose(&cfg, &s.quality, s.current, s.last_switch, now)
+                let next = selection::choose(&cfg, &s.quality, s.current, s.last_switch, now);
+                if let Some(id) = next.filter(|id| Some(*id) != s.current) {
+                    let elapsed = considering_since.get_or_insert_with(Instant::now).elapsed();
+                    if selection::wait_for_closer(&cfg, &s.quality, &s.pending_checks, id, elapsed)
+                    {
+                        s.current.filter(|cur| {
+                            !core_exited
+                                && s.quality
+                                    .get(cur)
+                                    .is_none_or(|v| v.failure_streak < cfg.settings.bad_checks)
+                        })
+                    } else {
+                        considering_since = None;
+                        next
+                    }
+                } else {
+                    considering_since = None;
+                    next
+                }
             };
             let current = state.lock().unwrap().current;
             let offline = {
@@ -989,7 +1086,14 @@ pub(crate) async fn run_with_browser(
                     .and_then(|id| s.quality.get(&id))
                     .is_some_and(|q| q.failure_streak >= cfg.settings.bad_checks)
             };
-            if core_exited || offline || choice != current {
+            // Prepare faster replacements before dropping a healthy route.
+            let prepare = cfg.mode == Mode::Automatic
+                && !core_exited
+                && !offline
+                && current.is_some()
+                && choice.is_some()
+                && choice != current;
+            if core_exited || offline || (choice != current && !prepare) {
                 if current.is_some() {
                     event(
                         &state,
@@ -1011,7 +1115,7 @@ pub(crate) async fn run_with_browser(
                 s.core = None;
             }
             let disconnected = state.lock().unwrap().current.is_none();
-            if disconnected {
+            if disconnected || prepare {
                 let candidate = choice
                     .and_then(|id| cfg.visible_servers().find(|s| s.id == id))
                     .cloned();
@@ -1029,6 +1133,7 @@ pub(crate) async fn run_with_browser(
                     if !cooled {
                         let paths = paths.clone();
                         let settings = cfg.settings.clone();
+                        let locate = geography::enabled(&cfg);
                         let target = server.clone();
                         let plan = providers.plan(&cfg);
                         let limiter = limiter.clone();
@@ -1039,25 +1144,51 @@ pub(crate) async fn run_with_browser(
                                     Some(slot) => slot,
                                     None => limiter.acquire_owned().await?,
                                 };
-                                plan.connect(&paths, &target, &settings).await
+                                let connected = plan.connect(&paths, &target, &settings).await?;
+                                let location = if locate {
+                                    geography::lookup(&connected.0.endpoint, &settings).await
+                                } else {
+                                    None
+                                };
+                                Ok((connected, location))
                             }),
                         ));
-                        state.lock().unwrap().status =
-                            "Подключение и проверка доступа в интернет…".into();
+                        if !prepare {
+                            state.lock().unwrap().status =
+                                "Подключение и проверка доступа в интернет…".into();
+                        }
                     } else {
                         state.lock().unwrap().status = "Ожидание повторного подключения".into();
                     }
                 } else {
                     let mut s = state.lock().unwrap();
-                    s.status =
-                        if !cfg.visible_servers().any(|v| v.auto) && cfg.mode != Mode::Manual {
-                            "Отметьте серверы в столбце «Авто»"
-                        } else if s.probing || Instant::now() >= next_check {
-                            "Проверка доступных серверов…"
-                        } else {
-                            "Нет доступных серверов. Проверка повторится автоматически"
-                        }
-                        .into();
+                    if cfg.mode == Mode::Automatic
+                        && !s.probing
+                        && geography::enabled(&cfg)
+                        && cfg.visible_servers().filter(|v| v.auto).any(|p| {
+                            s.quality.get(&p.id).is_some_and(|q| {
+                                q.current_ms.is_some()
+                                    && q.located_at.is_some()
+                                    && !cfg.auto_memory.permits(
+                                        cfg.settings.auto_options,
+                                        p.id,
+                                        q.location.as_ref(),
+                                    )
+                            })
+                        })
+                    {
+                        s.auto_blocked = true;
+                    }
+                    s.status = if s.auto_blocked {
+                        "Нет подходящего выхода по стране"
+                    } else if !cfg.visible_servers().any(|v| v.auto) && cfg.mode != Mode::Manual {
+                        "Отметьте серверы в столбце «Авто»"
+                    } else if s.probing || Instant::now() >= next_check {
+                        "Проверка доступных серверов…"
+                    } else {
+                        "Нет доступных серверов. Проверка повторится автоматически"
+                    }
+                    .into();
                 }
             }
         }
@@ -1113,7 +1244,11 @@ pub(crate) async fn run_with_browser(
                         Ok(_) => {
                             s.status = connection_status(false).into();
                             s.event(connection_status(false));
+                            let changed = remember_exit(&mut s, server.id);
                             drop(s);
+                            if changed {
+                                save(&state, &dir);
+                            }
                             if !cfg.settings.main_chrome
                                 && launch_browser(&cfg.settings, &dir, ports).is_err()
                             {
@@ -1198,12 +1333,43 @@ pub(crate) async fn run_with_browser(
                 .cloned()
                 .collect::<Vec<_>>();
             if !force_all && cfg.mode != Mode::Manual {
-                servers.sort_by_key(|s| !cfg.verified.contains_key(&s.id));
+                let s = state.lock().unwrap();
+                servers.sort_by_key(|server| {
+                    let rank = if geography::enabled(&cfg) {
+                        let loc = s.quality.get(&server.id).and_then(|v| v.location.as_ref());
+                        cfg.auto_memory.rank(cfg.settings.auto_options, loc)
+                    } else {
+                        0
+                    };
+                    (rank, !cfg.verified.contains_key(&server.id))
+                });
             }
             force_all = false;
             next_check = Instant::now() + Duration::from_secs(cfg.settings.interval_secs);
             if !servers.is_empty() {
                 state.lock().unwrap().pending_checks = servers.iter().map(|s| s.id).collect();
+                // Do not send GeoIP requests for disabled profiles, ordinary
+                // ping tests or manual connections. Reuse measurements during
+                // monitoring, but always check again on final connection.
+                let locate =
+                    desired && geography::enabled(&cfg) && cfg.auto_memory.anchor.is_some();
+                let servers = {
+                    let state = state.lock().unwrap();
+                    servers
+                        .into_iter()
+                        .map(|server| {
+                            let check = locate
+                                && server.auto
+                                && state.quality.get(&server.id).is_none_or(|q| {
+                                    q.located_at.is_none_or(|t| {
+                                        now.saturating_sub(t)
+                                            >= if q.location.is_some() { 1800 } else { 60 }
+                                    })
+                                });
+                            (server, check)
+                        })
+                        .collect()
+                };
                 round = Some(tokio::spawn(health::round(
                     paths.clone(),
                     providers.plan(&cfg),

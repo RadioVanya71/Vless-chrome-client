@@ -479,3 +479,71 @@ async fn hiding_lte_switches_an_active_auto_route_and_skips_it_in_check_all() {
     worker.await.unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires scripts/e2e.py"]
+async fn country_lock_rejects_a_changed_exit_before_publishing_the_route() {
+    use crate::{
+        geography::Location,
+        model::{now, Mode},
+    };
+    let (uri, mut settings, path) = fixture();
+    settings.core = CoreChoice::Xray;
+    settings.auto_options.lock_country = true;
+    let mut profile = subscription::parse_link(&uri).unwrap();
+    profile.auto = true;
+    // The local HTTPS origin returns DE. Neither a provider label nor a
+    // previously matching sample may authorize it for the pinned NL country.
+    profile.country = "NL".into();
+    let id = profile.id;
+    let mut config = Config {
+        mode: Mode::Automatic,
+        settings: settings.clone(),
+        servers: vec![profile],
+        ..Config::default()
+    };
+    let old = Location {
+        country: "NL".into(),
+        city: None,
+        asn: None,
+    };
+    config
+        .auto_memory
+        .remember(settings.auto_options, id, Some(old.clone()));
+    let mut s = State::new(config);
+    let quality = s.quality.entry(id).or_default();
+    quality.record(Some(5.), now(), &settings);
+    quality.location = Some(old);
+    quality.located_at = Some(now());
+    let state = Arc::new(Mutex::new(s));
+    let dir = std::env::temp_dir().join(format!("vless-{id}"));
+    std::fs::create_dir(&dir).unwrap();
+    let (tx, rx) = mpsc::channel(8);
+    let worker = tokio::spawn(failover::run_with_browser(
+        state.clone(),
+        rx,
+        dir.clone(),
+        path,
+        |_, _, _| panic!("country mismatch must never launch a browser"),
+    ));
+    tx.send(Command::ConnectBrowser).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            {
+                let s = state.lock().unwrap();
+                assert!(s.current.is_none() && s.last_switch.is_none());
+                if s.auto_blocked {
+                    assert_eq!(s.quality[&id].location.as_ref().unwrap().country, "DE");
+                    assert_eq!(s.config.auto_memory.anchor.as_ref().unwrap().country, "NL");
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tx.send(Command::Shutdown).await.unwrap();
+    worker.await.unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}

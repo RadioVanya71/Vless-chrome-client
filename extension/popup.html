@@ -104,6 +104,18 @@
       <p class="sub">При сбое клиента защищённые сайты останутся заблокированы. Исключения продолжат открываться напрямую. Кнопка «Отключить» снимает защиту.</p>
       <label class="row toggle"><input id="autostart" type="checkbox">Подключаться при запуске Chrome</label>
       <p class="sub">Используется выбранный режим и последний список серверов. Если прокси Chrome выключен, автоподключение пропускается.</p>
+      <h3>Автовыбор сервера</h3>
+      <select id="strategy" aria-label="Автовыбор сервера">
+        <option value="Stable">Стабильный IP</option>
+        <option value="Balanced">Баланс</option>
+        <option value="Speed">Максимальная скорость</option>
+      </select>
+      <p class="sub" id="strategyInfo"></p>
+      <label class="row toggle"><input id="countryLock" type="checkbox">Не менять страну подключения</label>
+      <label class="row toggle" id="distantRow"><input id="distant" type="checkbox">Разрешить дальние страны</label>
+      <p class="sub" id="countryInfo"></p>
+      <button id="forgetExit" hidden>Забыть сервер и страну</button>
+      <p class="sub" id="disconnectHint" hidden>Чтобы изменить автовыбор, отключите VPN.</p>
       <h3>Клиент Windows</h3>
       <div class="card">
         <div id="version"></div>

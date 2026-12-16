@@ -38,6 +38,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif self.path == '/vpn-location':
+            body = json.dumps(dict(ip="203.0.113.1", country_code="DE", city="Berlin", asn=64500)).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif self.path == '/provider':
             if 'Prefer ClashMeta Format' not in self.headers.get('User-Agent', ''):
                 self.send_error(406)

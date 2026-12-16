@@ -1403,6 +1403,70 @@ fn update_controls(
     });
 }
 
+fn auto_preferences(ui: &mut egui::Ui, state: &mut State, cmds: &mut Vec<Command>) {
+    use crate::geography::Strategy;
+    let prefs = &mut state.config.settings.auto_options;
+    let before = *prefs;
+    let memory = &mut state.config.auto_memory;
+    card(ui, SURFACE, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(tr(ui.ctx(), "Автовыбор сервера"))
+                    .size(17.)
+                    .strong(),
+            );
+            if let Some(base) = &memory.anchor {
+                muted(
+                    ui,
+                    format!("{} · {}", tr(ui.ctx(), "Исходная страна"), base.country),
+                );
+            }
+        });
+        ui.add_enabled_ui(!state.desired,|ui|{
+            ui.horizontal_wrapped(|ui|{
+                for strategy in [Strategy::Stable,Strategy::Balanced,Strategy::Speed]{
+                    ui.selectable_value(&mut prefs.strategy,strategy,tr(ui.ctx(),strategy.label()));
+                }
+            });
+            muted(ui,match prefs.strategy{
+                Strategy::Stable=>"Сохраняет рабочий сервер при высоком пинге. При новом запуске пробует его первым.",
+                Strategy::Balanced=>"При устойчивом росте задержки ищет более быстрый сервер поблизости.",
+                Strategy::Speed=>"Выбирает по задержке. Без фиксации страны возможен переход в любую страну.",
+            });
+            ui.horizontal_wrapped(|ui|{
+                ui.checkbox(&mut prefs.lock_country,tr(ui.ctx(),"Не менять страну подключения"));
+                if !prefs.lock_country && prefs.strategy!=Strategy::Speed {
+                    ui.checkbox(&mut prefs.allow_distant,tr(ui.ctx(),"Разрешить дальние страны"));
+                }
+            });
+            if (memory.anchor.is_some() || memory.last.is_some()) && ui.small_button(tr(ui.ctx(),"Забыть сервер и страну")).clicked(){
+                *memory=Default::default();
+                cmds.push(Command::Save);
+            }
+        });
+        if state.desired {
+            muted(ui, "Чтобы изменить автовыбор, отключите VPN.");
+        }
+        if prefs.needs_location() {
+            muted(ui,"IP.SB определяет страну по выходному IP через VPN. Провайдер может менять IP даже на одном сервере.");
+            if prefs.lock_country && memory.anchor.is_none() {
+                muted(
+                    ui,
+                    "Закрепится первая подтверждённая страна. Без проверки подключения не будет.",
+                );
+            } else if !prefs.lock_country && !prefs.allow_distant {
+                muted(
+                    ui,
+                    "При сбое доступны исходная страна и страны с общей сухопутной границей.",
+                );
+            }
+        }
+    });
+    if *prefs != before {
+        cmds.push(Command::Save);
+    }
+}
+
 fn settings(
     ui: &mut egui::Ui,
     state: &mut State,
@@ -1431,6 +1495,8 @@ fn settings(
             }
         });
     });
+    auto_preferences(ui, state, cmds);
+    let c = &mut state.config.settings;
     update_controls(ui, c, &mut state.updates, cmds);
     let appearance = (c.theme, c.language);
     card(ui, SURFACE, |ui| {

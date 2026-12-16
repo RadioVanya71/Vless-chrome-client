@@ -47,6 +47,10 @@ pub enum Request {
     Select {
         id: uuid::Uuid,
     },
+    AutoPreferences {
+        options: crate::geography::AutoOptions,
+    },
+    ForgetExit {},
     SetMode {
         mode: crate::model::Mode,
     },

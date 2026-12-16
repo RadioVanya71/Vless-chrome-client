@@ -194,7 +194,7 @@ function render() {
   const title = selected ? profileName(selected.name).filter(Boolean).join("  ") :
     !servers.length ? "Добавить сервер" : mode === "Automatic" ? "Автовыбор" : "Выберите сервер";
   const status = locked ? "Открыто отдельное окно" : online ? "Подключено" :
-    !enabled ? "Отключено" : browser.problem ? "Прокси недоступен" :
+    !enabled ? "Отключено" : state.auto_blocked ? "Нет выхода по стране" : browser.problem ? "Прокси недоступен" :
     selected?.failed || (mode !== "Manual" && !selected && servers.some(s => s.auto) && servers.filter(s => s.auto).every(s => s.failed))
       ? "Нет ответа от сервера" : "Подключение…";
   $("hero").dataset.state = online ? "on" : enabled ? "wait" : "off";
@@ -216,6 +216,7 @@ function render() {
   $("check").disabled = checking || !ready || !servers.length;
   $("check").querySelector("span").textContent = checking ? "Проверка…" : "Проверить";
   if (document.activeElement !== $("mode") || !pending) $("mode").value = browser.mode;
+  drawAutoPreferences();
   $("guard").hidden = !browser.blocked;
   $("kill").checked = browser.kill;
   $("autostart").checked = browser.autostart;
@@ -227,6 +228,37 @@ function render() {
   drawServers(locked);
   drawSources();
 }
+
+function drawAutoPreferences() {
+  const {auto_options: prefs, desired, anchor_country: country} = state;
+  if (!prefs) return;
+  const speed = prefs.strategy === "Speed";
+  $("strategy").value = prefs.strategy;
+  $("countryLock").checked = prefs.lock_country;
+  $("distant").checked = prefs.allow_distant;
+  $("distantRow").hidden = speed || prefs.lock_country;
+  $("strategyInfo").textContent = {
+    Stable: "Сохраняет рабочий сервер при высоком пинге. При новом запуске пробует его первым.",
+    Balanced: "Ищет более быстрый сервер поблизости при устойчивом росте задержки.",
+    Speed: "Выбирает по задержке. Без фиксации страны возможен переход в любую страну."
+  }[prefs.strategy];
+  const info = $("countryInfo");
+  info.hidden = speed && !prefs.lock_country;
+  info.textContent = (country ? "Исходная страна · " + country + ". " : "") +
+    (prefs.lock_country ? "Только подтверждённая страна. " :
+      prefs.allow_distant ? "" : "При сбое доступны исходная страна и её сухопутные соседи. ") +
+    "IP.SB проверяет выход через VPN. Провайдер может менять IP даже на одном сервере.";
+  $("forgetExit").hidden = !state.remembered && !country;
+  $("disconnectHint").hidden = !desired;
+  for (const id of ["strategy", "countryLock", "distant", "forgetExit"]) $(id).disabled = desired;
+}
+for (const id of ["strategy", "countryLock", "distant"]) {
+  $(id).onchange = () => send("auto_preferences", {options: {
+    strategy: $("strategy").value, lock_country: $("countryLock").checked,
+    allow_distant: $("distant").checked
+  }});
+}
+$("forgetExit").onclick = () => send("forget_exit");
 
 function drawSources() {
   const {subscriptions, importing, notice} = state;

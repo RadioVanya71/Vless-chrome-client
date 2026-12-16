@@ -7,6 +7,7 @@ pub mod chrome;
 pub mod config;
 pub(crate) mod diagnostics;
 pub mod failover;
+pub mod geography;
 pub mod health;
 pub mod http_proxy;
 pub mod model;

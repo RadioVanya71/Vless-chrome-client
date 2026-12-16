@@ -19,6 +19,10 @@ pub(super) struct Dashboard {
     current: Option<Uuid>,
     primary: Option<Uuid>,
     mode: Mode,
+    auto_options: crate::geography::AutoOptions,
+    anchor_country: Option<String>,
+    remembered: bool,
+    auto_blocked: bool,
     download: f64,
     upload: f64,
     checking: bool,
@@ -116,6 +120,15 @@ fn snapshot(s: &State, ready: bool) -> Dashboard {
         current: s.current,
         primary: s.config.primary,
         mode: s.config.mode,
+        auto_options: s.config.settings.auto_options,
+        anchor_country: s
+            .config
+            .auto_memory
+            .anchor
+            .as_ref()
+            .map(|loc| loc.country.clone()),
+        remembered: s.config.auto_memory.last.is_some(),
+        auto_blocked: s.auto_blocked,
         download: s.traffic.vpn.download,
         upload: s.traffic.vpn.upload,
         checking: s.probing,
@@ -228,6 +241,19 @@ pub(crate) fn dispatch(
             Some(Command::Connect)
         }
         Request::Disconnect {} => Some(Command::Disconnect),
+        Request::AutoPreferences { .. } | Request::ForgetExit {} if s.desired => {
+            return reject("Чтобы изменить автовыбор, отключите VPN.");
+        }
+        Request::AutoPreferences { options } => {
+            save = options != s.config.settings.auto_options;
+            s.config.settings.auto_options = options;
+            None
+        }
+        Request::ForgetExit {} => {
+            s.config.auto_memory = Default::default();
+            save = true;
+            None
+        }
         Request::SetMode { mode } => {
             if s.desired && !s.config.can_connect_in(mode) {
                 return reject("Сначала отключитесь и выберите серверы для этого режима.");
