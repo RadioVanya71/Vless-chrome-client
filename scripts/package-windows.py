@@ -8,7 +8,6 @@ import re
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import zipfile
 
@@ -73,7 +72,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", required=True, type=Path)
     parser.add_argument("--destination", default=ROOT / "dist", type=Path)
-    parser.add_argument("--archive-cache", type=Path)
     args = parser.parse_args()
     args.destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".package-", dir=args.destination) as directory:
@@ -82,11 +80,9 @@ def main():
         app.mkdir()
         for name in ("vless-chrome-client.exe", "vless-native-host.exe"):
             shutil.copy2(args.bin_dir / name, app / name)
-        command = [sys.executable, str(ROOT / "scripts/fetch-cores.py"), "--platform", "windows",
-                   "--destination", str(app), "--include-source"]
-        if args.archive_cache:
-            command.extend(["--archive-cache", str(args.archive_cache)])
-        subprocess.run(command, check=True)
+        for name in ("xray.exe", "sing-box.exe", "LICENSE-Xray.txt", "LICENSE-sing-box.txt"):
+            shutil.copyfile(ROOT / "runtime" / name, app / name)
+        shutil.copytree(ROOT / "runtime/core-sources", app / "core-sources")
         for name in ("LICENSE", "README.md", "THIRD_PARTY.md"):
             shutil.copy2(ROOT / name, app / name)
         registration = (ROOT / "scripts/register-browser.ps1").read_text(encoding="utf-8")

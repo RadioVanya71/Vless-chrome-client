@@ -26,6 +26,13 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/store-extension.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Build patched Windows cores and verifier from pinned source
+        shell: pwsh
+        run: python scripts/build-go.py
       - name: Install pinned Rust
         shell: pwsh
         run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
@@ -38,9 +45,6 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Download verified cores
-        shell: pwsh
-        run: python scripts/fetch-cores.py --platform windows --destination runtime
       - name: Core configuration and lifecycle tests
         shell: pwsh
         run: |
