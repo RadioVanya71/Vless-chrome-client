@@ -1,0 +1,38 @@
+name: Publish verified Windows v0.2.22
+on:
+  push:
+    branches: ['codex/publish-v0.2.22']
+permissions: {}
+jobs:
+  tag:
+    if: github.repository == 'RadioVanya71/Vless-chrome-client' && github.event.created
+    runs-on: windows-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Confirm the tested main commit and dispatch its tag workflow
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = $env:GITHUB_REPOSITORY
+          $expected = 'dda66f9f2333336c1b17940872e47be6a66af73d'
+          $tag = 'v0.2.22'
+          $main = gh api "repos/$repo/branches/main" --jq .commit.sha
+          if ($LASTEXITCODE -or $main -ne $expected) { throw 'The tested commit must still be main' }
+          $check = gh api "repos/$repo/actions/runs/49832978213" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $check.conclusion -ne 'success' -or $check.head_sha -ne $expected -or $check.path -ne '.github/workflows/windows.yml' -or $check.event -ne 'push' -or $check.head_branch -ne 'main') { throw 'The expected Windows build must pass first' }
+          $tags = gh api "repos/$repo/git/matching-refs/tags/$tag" | ConvertFrom-Json
+          if ($LASTEXITCODE) { throw 'Cannot read tags' }
+          $existing = $tags | Where-Object { $_.ref -eq "refs/tags/$tag" }
+          if ($existing) {
+            if ($existing.object.sha -ne $expected) { throw 'Tag already points elsewhere' }
+          } else {
+            gh api --method POST "repos/$repo/git/refs" -f "ref=refs/tags/$tag" -f "sha=$expected"
+            if ($LASTEXITCODE) { throw 'Cannot create tag' }
+          }
+          gh workflow run windows.yml --ref $tag --repo $repo
+          if ($LASTEXITCODE) { throw 'Could not dispatch the workflow on the tag' }
