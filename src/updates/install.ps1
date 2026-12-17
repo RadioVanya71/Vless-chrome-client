@@ -36,6 +36,15 @@ function Safe-Path([string]$root, [string]$item) {
     return $out
 }
 
+function File-Digest([string]$path) {
+    $streamIn = [IO.File]::OpenRead($path)
+    try {
+        $algo = [Security.Cryptography.SHA256]::Create()
+        try { return [BitConverter]::ToString($algo.ComputeHash($streamIn)).Replace('-', '') }
+        finally { $algo.Dispose() }
+    } finally { $streamIn.Dispose() }
+}
+
 function Move-File([string]$from, [string]$to) {
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
     for ($i = 0; ; $i++) {
@@ -109,11 +118,11 @@ try {
         $name = $Matches[2]
         $sum = $Matches[1]
         if (!$files.ContainsKey($name) -or $hashes.ContainsKey($name) -or $name -eq 'SHA256SUMS.txt') { throw 'Unexpected checksum' }
-        if ((Get-FileHash -LiteralPath $files[$name] -Algorithm SHA256).Hash -ne $sum) { throw 'Checksum mismatch' }
+        if ((File-Digest $files[$name]) -ne $sum) { throw 'Checksum mismatch' }
         $hashes[$name] = $sum
     }
     if ($hashes.Count -ne $files.Count - 1) { throw 'Missing checksums' }
-    $hashes['SHA256SUMS.txt'] = (Get-FileHash -LiteralPath $files['SHA256SUMS.txt']).Hash
+    $hashes['SHA256SUMS.txt'] = (File-Digest $files['SHA256SUMS.txt'])
     # Refuse to overwrite unrelated files if the portable ZIP was unpacked
     # directly onto a desktop or another shared folder.
     $owned = @{'SHA256SUMS.txt' = $true}
@@ -137,7 +146,7 @@ try {
     foreach ($name in $order) {
         $dst = Safe-Path $base $name
         $src = Safe-Path $new $name
-        if ((Get-FileHash -LiteralPath $src).Hash -ne $hashes[$name]) { throw 'Staged file changed' }
+        if ((File-Digest $src) -ne $hashes[$name]) { throw 'Staged file changed' }
         if ([IO.File]::Exists($dst)) {
             if (!$owned.ContainsKey($name)) { throw 'Unowned file' }
             Move-File $dst (Safe-Path $old $name)

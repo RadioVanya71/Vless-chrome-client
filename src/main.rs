@@ -104,7 +104,9 @@ fn start(background: bool) -> anyhow::Result<()> {
                 let app = ui::App::new(cc, app_state, app_tx);
                 if let Some(id) = start_id.filter(|_| !rollback) {
                     let receipt = dir.join("updates").join(format!("{}.started", id.simple()));
-                    std::fs::write(receipt, env!("CARGO_PKG_VERSION"))?;
+                    let temp = receipt.with_extension("starting");
+                    std::fs::write(&temp, env!("CARGO_PKG_VERSION"))?;
+                    std::fs::rename(temp, receipt)?;
                 }
                 Ok(Box::new(app))
             }),

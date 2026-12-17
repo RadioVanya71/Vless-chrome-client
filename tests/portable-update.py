@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 import zipfile
 
 root = Path(__file__).resolve().parents[1]
@@ -32,6 +33,7 @@ def launch(work, archive, mode):
     env = dict(os.environ, LOCALAPPDATA=str(profile), VLESS_INSTALL_DIR=str(base),
                VLESS_UPDATE_DIR=str(cache), VLESS_UPDATE_VERSION=version,
                VLESS_UPDATE_ZIP=str(archive), VLESS_UPDATE_SHA=digest(archive))
+    env.pop("PSModulePath", None)
     if mode == "tampered":
         env["VLESS_UPDATE_SHA"] = "0" * 64
     marker = base / "user-file.txt"
@@ -98,6 +100,21 @@ with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp)
     base = work / "Клиент [test] 1"
     shutil.copytree(root / "dist/portable" / folder, base)
+    # Hosted Windows runners have no physical GPU. Load Mesa only beside
+    # this disposable test copy of the GUI, never in the distributed ZIP.
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        mesa = work / "mesa.7z"
+        urllib.request.urlretrieve(
+            "https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z",
+            mesa)
+        assert digest(mesa) == "64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1"
+        extracted = work / "mesa"
+        subprocess.run(["7z", "x", "-y", str(mesa), f"-o{extracted}"], check=True, timeout=60)
+        lib = next(path for path in extracted.rglob("opengl32.dll")
+                   if path.parent.name.lower() in ("x64", "amd64"))
+        for dll in lib.parent.glob("*.dll"):
+            shutil.copyfile(dll, base / dll.name)
+        assert (base / "opengl32.dll").is_file()
     launch(work, package, "tampered")
     fake = work / "test.zip"
     with zipfile.ZipFile(fake, "w") as z:

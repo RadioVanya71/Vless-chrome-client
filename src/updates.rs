@@ -102,6 +102,7 @@ fn prepare(package: Package) -> Checked<std::process::ChildStdin> {
         ])
         .creation_flags(0x08000000)
         .current_dir(&system)
+        .env_remove("PSModulePath")
         .env("VLESS_INSTALL_DIR", base)
         .env("VLESS_UPDATE_PID", std::process::id().to_string())
         .env("VLESS_UPDATE_DIR", package.path.parent().ok_or(PREPARE)?)
