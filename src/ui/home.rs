@@ -119,6 +119,8 @@ fn summary(
     }
 }
 
+const ACTION_WIDTH: f32 = 182.;
+
 fn actions(ui: &mut egui::Ui, s: &State, cmds: &mut Vec<Command>, connected: bool) {
     let width = ui.available_width();
     ui.spacing_mut().item_spacing.y = 3.;
@@ -164,7 +166,7 @@ fn actions(ui: &mut egui::Ui, s: &State, cmds: &mut Vec<Command>, connected: boo
     }
 }
 
-fn refresh_button(
+pub(super) fn refresh_button(
     ui: &mut egui::Ui,
     s: &State,
     cmds: &mut Vec<Command>,
@@ -180,7 +182,10 @@ fn refresh_button(
     };
     if s.importing {
         ui.spinner();
-    } else if design::secondary(ui, label).clicked() {
+    } else if ui
+        .add(egui::Button::new(tr(ui.ctx(), label)).min_size(egui::vec2(0., 32.)))
+        .clicked()
+    {
         cmds.push(Command::UpdateSubscriptions(source));
     }
 }
@@ -253,10 +258,6 @@ pub(super) fn show(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) ->
             .flatten()
     });
     let selected = s.config.visible_servers().find(|v| Some(v.id) == id);
-    let source = s
-        .config
-        .selected_subscription
-        .or_else(|| selected.and_then(|v| v.source));
     let latency = s
         .current
         .and_then(|id| s.quality.get(&id))
@@ -282,7 +283,7 @@ pub(super) fn show(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) ->
             egui::vec2(12., 10.)
         };
         ui.horizontal(|ui| {
-            let right = if compact { 168. } else { 182. };
+            let right = ACTION_WIDTH;
             let left = ui.available_width() - right - ui.spacing().item_spacing.x;
             ui.allocate_ui_with_layout(
                 egui::vec2(left, 64.),
@@ -308,22 +309,20 @@ pub(super) fn show(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) ->
         ui.horizontal(|ui| {
             mode_switch(ui, s, cmds, compact);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().button_padding.x = if compact { 3. } else { 6. };
-                if design::secondary(
-                    ui,
-                    if !details.is_open() {
-                        "Подробности"
-                    } else if compact {
-                        "Скрыть"
-                    } else {
-                        "Скрыть подробности"
-                    },
-                )
-                .clicked()
+                let label = if details.is_open() {
+                    "Скрыть подробности"
+                } else {
+                    "Подробности"
+                };
+                if ui
+                    .add(
+                        egui::Button::new(tr(ui.ctx(), label))
+                            .min_size(egui::vec2(ACTION_WIDTH, 34.)),
+                    )
+                    .clicked()
                 {
                     details.toggle(ui);
                 }
-                refresh_button(ui, s, cmds, source);
             });
         });
     });

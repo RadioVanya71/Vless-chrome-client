@@ -401,7 +401,10 @@ impl App {
     fn render(&mut self, ctx: &egui::Context) {
         let shared = self.state.clone();
         let mut s = shared.lock().unwrap();
-        let repaint = if s.desired || s.importing || s.probing {
+        if s.updates.restart.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        let repaint = if s.desired || s.importing || s.probing || s.updates.busy {
             300
         } else {
             1000
@@ -444,14 +447,8 @@ impl App {
                 },
             ))
             .show(ctx, |ui| {
-                if s.updates.ready.is_some()
-                    && self.page != Page::Settings
-                    && ui
-                        .link(tr(ui.ctx(), "Обновление скачано · открыть настройки"))
-                        .clicked()
-                {
-                    self.page = Page::Settings;
-                }
+                let importing = s.importing;
+                update_banner(ui, &mut s.updates, self.page == Page::Settings, importing);
                 if let Some(notice) = self.notice {
                     ui.colored_label(tone(ui.ctx(), WARN), notice);
                 }
@@ -901,6 +898,25 @@ fn refresh_feedback(ui: &mut egui::Ui, state: &State) {
     }
 }
 
+fn search_box(ui: &mut egui::Ui, search: &mut String) {
+    if !search.is_empty()
+        && ui
+            .small_button("×")
+            .on_hover_text(tr(ui.ctx(), "Очистить поиск"))
+            .clicked()
+    {
+        search.clear();
+    }
+    let width = (ui.available_width() - 20.).max(72.);
+    ui.add(
+        egui::TextEdit::singleline(search)
+            .id_salt("server-search")
+            .desired_width(width)
+            .margin(egui::Margin::symmetric(9, 6))
+            .hint_text(tr(ui.ctx(), "Поиск сервера")),
+    );
+}
+
 fn servers(
     ui: &mut egui::Ui,
     s: &mut State,
@@ -918,46 +934,62 @@ fn servers(
         .collect::<Vec<_>>();
     let total = ids.len();
     let compact = ui.available_width() < 550.;
+    let source = s.config.selected_subscription.or_else(|| {
+        let active = s.current.or_else(|| {
+            (s.config.mode != Mode::Automatic)
+                .then_some(s.config.primary)
+                .flatten()
+        });
+        s.config
+            .visible_servers()
+            .find(|p| Some(p.id) == active)
+            .and_then(|p| p.source)
+    });
+    let tight =
+        ui.ctx().screen_rect().height() < 500. && s.updates.ready.is_some() && !s.updates.dismissed;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = if compact { 6. } else { 10. };
-        if !compact {
-            ui.label(RichText::new(tr(ui.ctx(), "Серверы")).size(19.).strong());
+        if !tight {
+            ui.label(
+                RichText::new(tr(ui.ctx(), "Серверы"))
+                    .size(if compact { 16. } else { 19. })
+                    .strong(),
+            );
             muted(ui, total.to_string());
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().button_padding.x = if compact { 7. } else { 10. };
             if ui
-                .add_enabled(!s.probing, egui::Button::new(tr(ui.ctx(), "Проверить все")))
+                .add_enabled(
+                    !s.probing,
+                    egui::Button::new(tr(ui.ctx(), "Проверить все")).min_size(egui::vec2(0., 32.)),
+                )
                 .clicked()
             {
                 cmds.push(Command::CheckAll);
             }
-            egui::ComboBox::from_id_salt("server-sort")
-                .width(110.)
-                .selected_text(tr(ui.ctx(), sort.label()))
-                .show_ui(ui, |ui| {
-                    for item in [Sort::Name, Sort::Latency, Sort::Stability] {
-                        ui.selectable_value(sort, item, tr(ui.ctx(), item.label()));
-                    }
-                });
-            if !search.is_empty()
-                && ui
-                    .small_button("×")
-                    .on_hover_text(tr(ui.ctx(), "Очистить поиск"))
-                    .clicked()
-            {
-                search.clear();
+            home::refresh_button(ui, s, cmds, source);
+            if tight {
+                search_box(ui, search);
             }
-            let width = (ui.available_width() - 22.).clamp(72., 245.);
-            ui.add(
-                egui::TextEdit::singleline(search)
-                    .id_salt("server-search")
-                    .desired_width(width)
-                    .margin(egui::Margin::symmetric(9, 6))
-                    .hint_text(tr(ui.ctx(), "Поиск сервера")),
-            );
         });
     });
+    if !tight {
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().interact_size.y = 30.;
+                egui::ComboBox::from_id_salt("server-sort")
+                    .width(110.)
+                    .selected_text(tr(ui.ctx(), sort.label()))
+                    .show_ui(ui, |ui| {
+                        for item in [Sort::Name, Sort::Latency, Sort::Stability] {
+                            ui.selectable_value(sort, item, tr(ui.ctx(), item.label()));
+                        }
+                    });
+                search_box(ui, search);
+            });
+        });
+    }
     if s.probing {
         ui.horizontal(|ui| {
             ui.spinner();
@@ -1381,26 +1413,102 @@ fn update_controls(
         if !status.message.is_empty() {
             muted(ui, status.message);
         }
-        if let Some(path) = &status.ready {
-            if let Some(folder) = path.parent() {
-                ui.label(path.display().to_string());
-                if ui
-                    .button(tr(ui.ctx(), "Открыть папку обновлений"))
-                    .clicked()
-                {
-                    let root = std::env::var_os("SystemRoot").map(std::path::PathBuf::from);
-                    if !root.is_some_and(|r| {
-                        std::process::Command::new(r.join("explorer.exe"))
-                            .arg(folder)
-                            .spawn()
-                            .is_ok()
-                    }) {
-                        status.message = "Не удалось открыть папку. Скопируйте путь к архиву.";
-                    }
-                }
-            }
-        }
     });
+}
+
+fn update_banner(
+    ui: &mut egui::Ui,
+    status: &mut crate::updates::Status,
+    settings: bool,
+    importing: bool,
+) {
+    if let Some(message) = status.notice {
+        ui.horizontal_wrapped(|ui| {
+            let success = message == "Клиент обновлён";
+            let color = tone(ui.ctx(), if success { GOOD } else { WARN });
+            ui.colored_label(color, tr(ui.ctx(), message));
+            if success {
+                muted(ui, env!("CARGO_PKG_VERSION"));
+            }
+            if ui
+                .small_button("×")
+                .on_hover_text(tr(ui.ctx(), "Скрыть"))
+                .clicked()
+            {
+                status.notice = None;
+            }
+        });
+    }
+    let Some(package) = &status.ready else {
+        return;
+    };
+    if status.dismissed && !settings && !status.installing {
+        return;
+    }
+    let version = package.version.clone();
+    egui::Frame::new()
+        .fill(tone(ui.ctx(), ACTIVE_NAV))
+        .corner_radius(12.)
+        .inner_margin(egui::Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.;
+                let left = (ui.available_width() - 168.).max(110.);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(left, 37.),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(left);
+                        ui.spacing_mut().item_spacing.y = 2.;
+                        ui.label(
+                            RichText::new(format!("{} {}", tr(ui.ctx(), "Новая версия"), version))
+                                .size(16.)
+                                .strong()
+                                .color(tone(ui.ctx(), TEXT)),
+                        );
+                        let hint = if status.installing {
+                            "Проверяем файлы и готовим перезапуск…"
+                        } else if importing {
+                            "Дождитесь обновления подписок и повторите."
+                        } else {
+                            "Клиент перезапустится сам"
+                        };
+                        ui.label(
+                            RichText::new(tr(ui.ctx(), hint))
+                                .size(13.)
+                                .color(tone(ui.ctx(), MUTED)),
+                        );
+                    },
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if status.installing {
+                        ui.spinner();
+                    } else {
+                        if !settings
+                            && ui
+                                .add(
+                                    egui::Button::new(RichText::new("×").size(21.))
+                                        .frame(false)
+                                        .min_size(egui::vec2(28., 32.)),
+                                )
+                                .on_hover_text(tr(ui.ctx(), "Позже"))
+                                .clicked()
+                        {
+                            status.dismissed = true;
+                        }
+                        let install = action(ui, "Обновить").min_size(egui::vec2(112., 36.));
+                        if ui
+                            .add_enabled(!importing && !status.busy && !status.request, install)
+                            .clicked()
+                        {
+                            status.begin();
+                        }
+                    }
+                });
+            });
+        });
+    ui.add_space(6.);
 }
 
 fn auto_preferences(ui: &mut egui::Ui, state: &mut State, cmds: &mut Vec<Command>) {
@@ -2195,6 +2303,34 @@ mod tests {
         assert_eq!(s.config.primary, Some(s.config.servers[1].id));
         assert!(matches!(rx.try_recv(), Ok(Command::Save)));
         assert!(matches!(rx.try_recv(), Ok(Command::ConnectBrowser)));
+    }
+
+    #[test]
+    fn update_prompt_and_subscription_actions_are_separate_and_fit() {
+        for size in [
+            egui::vec2(480., 440.),
+            egui::vec2(640., 500.),
+            egui::vec2(820., 628.),
+        ] {
+            let ctx = egui::Context::default();
+            let (mut app, mut rx) = home_fixture(&ctx, Mode::Automatic, true);
+            app.state.lock().unwrap().updates.ready = Some(crate::updates::fixture());
+            let frame = home_frame(&mut app, &ctx, size, vec![]);
+            let install = text_rect(&frame, "Обновить");
+            let info = text_rect(&frame, "Подробности");
+            let refresh = text_rect(&frame, "Обновить подписку");
+            let check = text_rect(&frame, "Проверить все");
+            assert!(install.bottom() < info.top() && info.bottom() < refresh.top());
+            assert!(
+                refresh.right() < check.left()
+                    && check.right() < size.x
+                    && check.bottom() < size.y - 30.
+            );
+            let _ = click(&mut app, &ctx, size, install);
+            let state = app.state.lock().unwrap();
+            assert!(state.updates.install && state.updates.busy);
+            assert!(rx.try_recv().is_err());
+        }
     }
 
     #[test]

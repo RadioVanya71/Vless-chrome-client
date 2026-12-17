@@ -268,10 +268,3 @@ pub(super) fn backdrop(ui: &egui::Ui, center: Pos2, color: Color32) {
     }
     painter.add(egui::Shape::mesh(mesh));
 }
-
-pub(super) fn secondary(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let text = RichText::new(tr(ui.ctx(), label))
-        .size(13.5)
-        .color(tone(ui.ctx(), MUTED));
-    ui.add(egui::Button::new(text).frame(false))
-}

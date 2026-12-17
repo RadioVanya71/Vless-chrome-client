@@ -1,8 +1,20 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 use std::sync::{Arc, Mutex};
-use vless_chrome_client::{config, failover, model::State, protocol, ui};
+use vless_chrome_client::{config, failover, model::State, protocol, ui, updates};
 fn start(background: bool) -> anyhow::Result<()> {
     let dir = config::data_dir()?;
+    let args: Vec<_> = std::env::args_os().collect();
+    let rollback = args.get(1).is_some_and(|s| s == "--rollback");
+    let start_id = if rollback || args.get(1).is_some_and(|s| s == "--updated") {
+        args.get(2)
+            .and_then(|id| id.to_str())
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+    } else {
+        None
+    };
+    if start_id.is_none() && updates::replacing(&dir) {
+        return Ok(());
+    }
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -18,6 +30,9 @@ fn start(background: bool) -> anyhow::Result<()> {
     }
     let mut initial = State::new(config::load(&dir)?);
     initial.background = background;
+    if start_id.is_some() {
+        updates::restarted(&mut initial, rollback);
+    }
     if !background && vless_chrome_client::chrome::refresh_main(&dir).is_err() {
         initial.event("Откройте настройки и повторите настройку Chrome");
     }
@@ -50,9 +65,12 @@ fn start(background: bool) -> anyhow::Result<()> {
     let worker = rt.spawn(failover::run(
         state.clone(),
         rx,
-        dir,
+        dir.clone(),
         protocol::executable()?,
     ));
+    if start_id.is_some() && args.get(3).is_some_and(|s| s == "--resume") {
+        let _ = tx.try_send(failover::Command::Resume);
+    }
     let mut show = !background;
     if background {
         let started = std::time::Instant::now();
@@ -72,6 +90,7 @@ fn start(background: bool) -> anyhow::Result<()> {
         }
     }
     let app_tx = tx.clone();
+    let app_state = state.clone();
     let result = if show {
         eframe::run_native(
             concat!("VLESS Chrome Client ", env!("CARGO_PKG_VERSION")),
@@ -81,11 +100,19 @@ fn start(background: bool) -> anyhow::Result<()> {
                     .with_min_inner_size([480.0, 440.0]),
                 ..Default::default()
             },
-            Box::new(move |cc| Ok(Box::new(ui::App::new(cc, state, app_tx)))),
+            Box::new(move |cc| {
+                let app = ui::App::new(cc, app_state, app_tx);
+                if let Some(id) = start_id.filter(|_| !rollback) {
+                    let receipt = dir.join("updates").join(format!("{}.started", id.simple()));
+                    std::fs::write(receipt, env!("CARGO_PKG_VERSION"))?;
+                }
+                Ok(Box::new(app))
+            }),
         )
     } else {
         Ok(())
     };
+    let resume = state.lock().unwrap().desired;
     rt.block_on(async {
         updater.abort();
         let _ = tx.send(failover::Command::Shutdown).await;
@@ -94,6 +121,9 @@ fn start(background: bool) -> anyhow::Result<()> {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(1), native).await;
     });
     rt.shutdown_timeout(std::time::Duration::from_secs(2));
+    if result.is_ok() {
+        updates::finish(&state, resume)?;
+    }
     drop(lock);
     result.map_err(|_| anyhow::anyhow!("Не удалось открыть графическое окно"))
 }

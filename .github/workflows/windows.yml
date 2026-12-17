@@ -86,6 +86,12 @@ jobs:
               throw "Unexpected file in package: $file"
             }
           }
+      - name: Verify one-click install, restart, cancellation and rollback
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: python tests/portable-update.py
       - name: Check packaged native host and message framing
         shell: pwsh
         run: python tests/host-messages.py

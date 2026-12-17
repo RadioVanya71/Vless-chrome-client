@@ -26,6 +26,7 @@ pub type Shared = Arc<Mutex<State>>;
 pub enum Command {
     Connect,
     ConnectBrowser,
+    Resume,
     Disconnect,
     CheckAll,
     CheckIp,
@@ -437,7 +438,7 @@ pub(crate) async fn run_with_browser(
         };
         match cmd {
             Some(Command::Shutdown) => break,
-            Some(connect @ (Command::Connect | Command::ConnectBrowser)) => {
+            Some(connect @ (Command::Connect | Command::ConnectBrowser | Command::Resume)) => {
                 manual_retry = None;
                 let mut s = state.lock().unwrap();
                 if !s.proxy_ready {
@@ -453,7 +454,8 @@ pub(crate) async fn run_with_browser(
                         s.probing = false;
                         s.pending_checks.clear();
                     }
-                    open_browser = !s.config.settings.main_chrome
+                    open_browser = !matches!(connect, Command::Resume)
+                        && !s.config.settings.main_chrome
                         && (matches!(connect, Command::ConnectBrowser)
                             || s.config.settings.launch_chrome);
                     s.auto_blocked = false;

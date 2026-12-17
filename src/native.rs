@@ -393,7 +393,7 @@ pub mod windows {
         // Chrome holds this process for the lifetime of the service worker port.
         loop {
             let mut len = [0; 4];
-            if input.read(&mut len[..1])? == 0 {
+            if input.read(&mut len[..1])? == 0 || crate::updates::replacing(&dir) {
                 return Ok(());
             }
             input.read_exact(&mut len[1..])?;

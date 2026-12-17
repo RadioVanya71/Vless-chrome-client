@@ -1,5 +1,5 @@
-//! Public releases only. Never
-//! unpack a release into a live application directory or run downloaded code.
+//! Public releases only. The install button is available only after a successful
+//! GitHub attestation check. The helper rehashes the locked ZIP before extraction.
 use crate::failover::Shared;
 use reqwest::{header, Client, Response, StatusCode, Url};
 use ring::digest::{self, SHA256};
@@ -27,7 +27,106 @@ pub(crate) struct Status {
     pub request: bool,
     pub busy: bool,
     pub message: &'static str,
-    pub ready: Option<PathBuf>,
+    pub ready: Option<Package>,
+    pub install: bool,
+    pub installing: bool,
+    pub dismissed: bool,
+    pub notice: Option<&'static str>,
+    pub restart: Option<std::process::ChildStdin>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Package {
+    pub version: String,
+    path: PathBuf,
+    hash: String,
+}
+
+impl Status {
+    pub fn begin(&mut self) {
+        if self.ready.is_some() && !self.busy && !self.request {
+            self.busy = true;
+            self.installing = true;
+            self.install = true;
+            self.dismissed = false;
+            self.notice = None;
+            self.message = "Проверяем файлы и готовим перезапуск…";
+        }
+    }
+}
+
+pub fn replacing(dir: &Path) -> bool {
+    let path = dir.join("updates/install.lock");
+    path.exists() && fs::File::open(path).is_err()
+}
+
+pub fn finish(state: &Shared, resume: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(mut pipe) = state.lock().unwrap().updates.restart.take() {
+        pipe.write_all(if resume { b"RECONNECT\n" } else { b"INSTALL\n" })?;
+    }
+    Ok(())
+}
+
+pub fn restarted(state: &mut crate::model::State, restored: bool) {
+    state.updates.notice = Some(if restored {
+        "Обновление не удалось. Восстановлена предыдущая версия."
+    } else {
+        "Клиент обновлён"
+    });
+}
+
+const PREPARE: &str =
+    "Не удалось подготовить обновление. Проверьте место на диске и права на папку приложения.";
+
+#[cfg(windows)]
+fn prepare(package: Package) -> Checked<std::process::ChildStdin> {
+    use std::{
+        io::{BufRead, BufReader},
+        os::windows::process::CommandExt,
+        process::{Command, Stdio},
+    };
+    let exe = std::env::current_exe().map_err(|_| PREPARE)?;
+    if exe.file_name().and_then(|n| n.to_str()) != Some("vless-chrome-client.exe") {
+        return Err("Верните файлу приложения имя vless-chrome-client.exe и повторите.");
+    }
+    let base = exe.parent().ok_or(PREPARE)?;
+    let system = PathBuf::from(std::env::var_os("SystemRoot").ok_or(PREPARE)?);
+    let mut child = Command::new(system.join("System32/WindowsPowerShell/v1.0/powershell.exe"))
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            include_str!("updates/install.ps1"),
+        ])
+        .creation_flags(0x08000000)
+        .current_dir(&system)
+        .env("VLESS_INSTALL_DIR", base)
+        .env("VLESS_UPDATE_PID", std::process::id().to_string())
+        .env("VLESS_UPDATE_DIR", package.path.parent().ok_or(PREPARE)?)
+        .env("VLESS_UPDATE_ZIP", &package.path)
+        .env("VLESS_UPDATE_VERSION", &package.version)
+        .env("VLESS_UPDATE_SHA", &package.hash)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| PREPARE)?;
+    let mut response = String::new();
+    BufReader::new(child.stdout.take().ok_or(PREPARE)?)
+        .read_line(&mut response)
+        .map_err(|_| PREPARE)?;
+    if response.trim() != "READY" {
+        return Err(PREPARE);
+    }
+    child.stdin.take().ok_or(PREPARE)
+}
+
+#[cfg(not(windows))]
+fn prepare(package: Package) -> Checked<std::process::ChildStdin> {
+    let _ = (package.path, package.hash);
+    Err(PREPARE)
 }
 
 #[derive(Deserialize)]
@@ -291,7 +390,7 @@ async fn verify_provenance(tag: &str, data: &[u8], bundle: &[u8], dir: &Path) ->
     result
 }
 
-async fn check(dir: &Path) -> Checked<Option<PathBuf>> {
+async fn check(dir: &Path) -> Checked<Option<Package>> {
     let client = Client::builder()
         .user_agent(concat!("vless-chrome-client/", env!("CARGO_PKG_VERSION")))
         .no_proxy()
@@ -316,7 +415,7 @@ async fn download(
     dir: &Path,
     api: impl Fn(&str) -> reqwest::RequestBuilder,
     verify: impl for<'a> Fn(&'a str, &'a [u8], &'a [u8], &'a Path) -> Verification<'a>,
-) -> Checked<Option<PathBuf>> {
+) -> Checked<Option<Package>> {
     let response = api("/releases/latest")
         .timeout(Duration::from_secs(20))
         .send()
@@ -356,39 +455,88 @@ async fn download(
         1024 * 1024,
     )
     .await?;
-    let cached = file.exists();
-    let data = if cached {
-        if fs::metadata(&file).map_err(|_| DISK)?.len() != asset.size {
-            return Err(INTEGRITY);
+    let cached = if file.exists() {
+        let bytes = if fs::metadata(&file).map_err(|_| DISK)?.len() == asset.size {
+            Some(fs::read(&file).map_err(|_| DISK)?)
+        } else {
+            None
+        };
+        let valid = bytes.filter(|data| verified(data, &asset));
+        if valid.is_none() {
+            fs::remove_file(&file).map_err(|_| DISK)?;
         }
-        fs::read(&file).map_err(|_| DISK)?
+        valid
     } else {
-        fetch_asset(
-            client,
-            api(&format!("/releases/assets/{}", asset.id)),
-            asset.size,
-        )
-        .await?
+        None
+    };
+    let downloaded = cached.is_none();
+    let data = match cached {
+        Some(bytes) => bytes,
+        None => {
+            fetch_asset(
+                client,
+                api(&format!("/releases/assets/{}", asset.id)),
+                asset.size,
+            )
+            .await?
+        }
     };
     if !verified(&data, &asset) {
         return Err(INTEGRITY);
     }
     verify(&tag, &data, &bundle, &updates).await?;
-    if !cached {
+    if downloaded {
         save_archive(&file, &data, &asset)?;
     }
-    Ok(Some(file))
+    Ok(Some(Package {
+        version: tag.trim_start_matches('v').to_owned(),
+        path: file,
+        hash: asset
+            .digest
+            .as_deref()
+            .and_then(|h| h.strip_prefix("sha256:"))
+            .ok_or(INTEGRITY)?
+            .to_owned(),
+    }))
 }
 
 pub async fn run(state: Shared, dir: PathBuf) {
     let mut next = Instant::now();
     loop {
+        let install = {
+            let mut s = state.lock().unwrap();
+            if std::mem::take(&mut s.updates.install) {
+                s.updates.ready.clone()
+            } else {
+                None
+            }
+        };
+        if let Some(package) = install {
+            let prepared = tokio::task::spawn_blocking(move || prepare(package))
+                .await
+                .unwrap_or(Err(PREPARE));
+            let mut s = state.lock().unwrap();
+            let message = match prepared {
+                Ok(pipe) if !s.importing => {
+                    s.updates.restart = Some(pipe);
+                    return;
+                }
+                Ok(_) => "Дождитесь обновления подписок и повторите.",
+                Err(e) => e,
+            };
+            s.updates.busy = false;
+            s.updates.installing = false;
+            s.updates.message = message;
+            s.updates.notice = Some(message);
+            next = Instant::now() + Duration::from_secs(6 * 3600);
+        }
         let start = {
             let mut s = state.lock().unwrap();
-            let start = s.updates.request
-                || (s.config.settings.auto_updates
-                    && (!s.background || s.desired)
-                    && Instant::now() >= next);
+            let start = !s.updates.busy
+                && (s.updates.request
+                    || (s.config.settings.auto_updates
+                        && (!s.background || s.desired)
+                        && Instant::now() >= next));
             if start {
                 s.updates.request = false;
                 s.updates.busy = true;
@@ -402,18 +550,39 @@ pub async fn run(state: Shared, dir: PathBuf) {
             s.updates.busy = false;
             s.updates.message = match result {
                 Ok(Some(file)) => {
+                    if s.updates
+                        .ready
+                        .as_ref()
+                        .is_none_or(|old| old.version != file.version)
+                    {
+                        s.updates.dismissed = false;
+                    }
                     s.updates.ready = Some(file);
-                    "Обновление скачано. Закройте клиент и распакуйте ZIP в новую папку."
+                    "Обновление проверено и готово к установке."
                 }
                 Ok(None) => {
                     s.updates.ready = None;
                     "Установлена актуальная версия."
                 }
-                Err(message) => message,
+                Err(message) => {
+                    if matches!(message, SIGNATURE | INVALID | INTEGRITY) {
+                        s.updates.ready = None;
+                    }
+                    message
+                }
             };
             next = Instant::now() + Duration::from_secs(6 * 3600);
         }
         tokio::time::sleep(Duration::from_millis(750)).await;
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn fixture() -> Package {
+    Package {
+        version: "42.0.0".into(),
+        hash: "0".repeat(64),
+        path: PathBuf::from("fixture.zip"),
     }
 }
 
@@ -428,6 +597,22 @@ mod tests {
            {"id":456,"name":ARCHIVE,"size":ZIP.len(),"digest":"sha256:9b4a99a297bff879c9f4caf1c0887f1657c4f4ad7480ac9e47e3689b20bd159b"}]
         })).unwrap()
     }
+    #[test]
+    fn install_is_explicit_and_cannot_start_during_a_check() {
+        let mut updates = Status::default();
+        updates.begin();
+        assert!(!updates.install);
+        updates.ready = Some(fixture());
+        updates.request = true;
+        updates.begin();
+        assert!(!updates.install);
+        updates.request = false;
+        updates.begin();
+        assert!(updates.busy && updates.installing && std::mem::take(&mut updates.install));
+        updates.begin();
+        assert!(!updates.install);
+    }
+
     #[test]
     fn stable_update_requires_strictly_newer_numeric_tag_and_exact_asset() {
         let (name, asset) = select(release("v0.2.12"), "0.2.9").unwrap().unwrap();
@@ -580,8 +765,9 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-            assert!(path.starts_with(dir.join("updates")));
-            assert_eq!(fs::read(path).unwrap(), ZIP);
+            assert_eq!(path.version, "42.0.0");
+            assert!(path.path.starts_with(dir.join("updates")));
+            assert_eq!(fs::read(path.path).unwrap(), ZIP);
         }
         peer.await.unwrap();
         fs::remove_dir_all(dir).unwrap();

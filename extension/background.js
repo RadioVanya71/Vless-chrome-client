@@ -183,10 +183,12 @@ function poll() {
 
 function connect() {
   if (port) return;
+  let responded = false;
   const connection = chrome.runtime.connectNative(host);
   port = connection;
   connection.onMessage.addListener(reply => {
     if (port !== connection) return;
+    responded = true;
     const item = pending.shift();
     if (item && item.command !== "sync") {
       item.resolve(reply);
@@ -206,6 +208,9 @@ function connect() {
     for (const item of pending.splice(0)) item.reject(new Error(unavailable));
     clearTimeout(timer);
     update();
+    // A client update retires the running native host. Retry a live port
+    // promptly once, keeping the alarm fallback when the host is missing.
+    if (responded) timer = setTimeout(connect, 3000);
     chrome.alarms.create("reconnect", {delayInMinutes: 1});
   });
   poll();
