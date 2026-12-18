@@ -3,14 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>VLESS Chrome Client</title>
+  <title>Onyx VPN</title>
   <link rel="stylesheet" href="popup.css">
   <script defer src="popup.js"></script>
 </head>
 <body>
   <header>
-    <svg class="logo" viewBox="0 0 28 26" aria-hidden="true"><path fill="#79a7ff" d="M1 3h7l6 11L20 3h7L14 25Z"/><path fill="#7ae5d0" d="M1 3h7l6 11-3.5 5.7Z"/></svg>
-    <h1>VLESS</h1>
+    <svg class="logo" viewBox="0 0 28 30" aria-hidden="true">
+      <path fill="#219cff" fill-rule="evenodd" d="M14 0 27 7.5v15L14 30 1 22.5v-15ZM14 8l6 3.5v7L14 22l-6-3.5v-7Z"/>
+      <path fill="#1558d7" d="M27 7.5v15l-7-4v-7ZM1 22.5 14 30v-8l-6-3.5Z"/>
+      <path fill="#36baff" d="M1 7.5 14 0v8l-6 3.5Z"/>
+    </svg>
+    <h1>Onyx VPN</h1>
     <button class="icon" id="settings" title="Настройки" aria-label="Настройки">
       <svg viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>
     </button>
@@ -126,7 +130,7 @@
     </section>
     <section id="offline" class="page" hidden>
       <h2>Нет связи с клиентом</h2>
-      <p>Откройте VLESS Chrome Client для Windows версии 0.2.19 или новее. В настройках нажмите «Настроить Chrome».</p>
+      <p>Откройте Onyx VPN для Windows версии 0.2.19 или новее. В настройках нажмите «Настроить Chrome».</p>
       <p class="sub">После обновления клиента перезагрузите расширение на странице chrome://extensions.</p>
       <button class="primary" id="retry">Повторить</button>
     </section>

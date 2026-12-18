@@ -7,6 +7,8 @@ The portable ZIP ships the original MIT Rust client and two network cores compil
 
 - GitHub CLI 2.107.0, MIT. The update verifier ships with its license and the Sigstore trust roots in `verifier/`. [Source and license](https://github.com/cli/cli/tree/v2.107.0)
 
+- Embedded atlas and country labels adapted from [Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/) (public domain). To rebuild, run `python scripts/world.py ne_50m_admin_0_countries.geojson SR_50M.zip` with [1:50m admin-0 boundaries](https://github.com/nvkelso/natural-earth-vector/blob/master/geojson/ne_50m_admin_0_countries.geojson) and [1:50m shaded relief](https://naturalearth.s3.amazonaws.com/50m_raster/SR_50M.zip). The offline generator supplements small territories, rasterizes borders, shades relief and quantizes the palette.
+
 - Country codes and land borders from [GeoDataSource](https://github.com/geodatasource/country-borders), CSV blob `88d256e246c828a0e071252574d54c7b929003ea`. The table in `src/geography.rs` groups and sorts ISO country codes by shared border and omits names. This adapted table remains under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 
 This inventory comes from Cargo.lock/metadata and includes target-specific/build-only dependencies not necessarily linked into Windows. The portable ZIP combines crate license and notice files in `licenses/RUST-NOTICES.txt`. Each text is reproduced verbatim with the original relative paths listed above it. Identical texts appear once. It is not an independent legal/security audit.

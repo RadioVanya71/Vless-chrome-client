@@ -406,6 +406,8 @@ pub(crate) async fn run_with_browser(
     let mut active_probe: Option<(Uuid, JoinHandle<health::Measurement>)> = None;
     let mut ip_probe = None;
     let mut ip_generation = 0;
+    let mut map_probe = None;
+    let mut map_generation = None;
     let mut manual_retry = None;
     let mut next_check = Instant::now();
     let mut next_active = Instant::now();
@@ -970,6 +972,8 @@ pub(crate) async fn run_with_browser(
                         let mut s = state.lock().unwrap();
                         s.config.verified.insert(server.id, verified);
                         s.auto_blocked = false;
+                        // Invalidate any previous dot even on reconnect to the same UUID.
+                        s.quality.entry(server.id).or_default().map_exit = location.clone();
                         if cfg.mode == Mode::Automatic {
                             let q = s.quality.entry(server.id).or_default();
                             q.location = location;
@@ -1292,6 +1296,34 @@ pub(crate) async fn run_with_browser(
                 }
             }
         }
+        // Non-geographic modes locate just the live route, after browser verification.
+        // Never hold up the browser, retry failed lookups on every tick, or feed
+        // display data back into selection. A route change cancels stale work.
+        if map_generation != Some(current_generation) || !cfg.settings.map_location {
+            abort(&mut map_probe);
+            map_generation = None;
+        }
+        if let Some((server, core)) = active.as_ref().filter(|_| {
+            desired
+                && browser_check.is_none()
+                && cfg.settings.map_location
+                && !geography::enabled(&cfg)
+        }) {
+            if map_generation.is_none() {
+                let ep = core.endpoint.clone();
+                let settings = cfg.settings.clone();
+                map_generation = Some(current_generation);
+                map_probe = Some(tokio::spawn(async move {
+                    geography::lookup(&ep, &settings).await
+                }));
+            } else if map_probe.as_ref().is_some_and(JoinHandle::is_finished) {
+                let result = map_probe.take().unwrap().await.ok().flatten();
+                let mut s = state.lock().unwrap();
+                if s.desired && s.current == Some(server.id) && s.config.settings.map_location {
+                    s.quality.entry(server.id).or_default().map_exit = result;
+                }
+            }
+        }
         if current_generation != ip_generation {
             ip_generation = current_generation;
             abort(&mut ip_probe);
@@ -1391,6 +1423,7 @@ pub(crate) async fn run_with_browser(
     close_route(&route_tx);
     abort(&mut round);
     abort(&mut importer);
+    abort(&mut map_probe);
     abort(&mut ip_probe);
     if let Some((_, j)) = active_probe.take() {
         j.abort();

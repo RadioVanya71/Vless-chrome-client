@@ -1,5 +1,8 @@
 pub(super) fn english(text: &str) -> &str {
     match text {
+        "Показывать выход VPN на карте" => "Show VPN exit on the map",
+        "Город определяется через IP.SB по VPN. Проверки страны в режиме «Авто» работают отдельно." => "City lookup uses IP.SB through the VPN. Automatic country checks are independent.",
+        "Местоположение выхода неизвестно" => "Exit location unavailable",
         "Нажмите на серверы, которые можно выбирать автоматически." => "Click the servers to include in automatic selection.",
         "Добавьте EXE в «Приложения». Доступ есть только у разрешённых программ при включённом VPN." => "Add the EXE under Apps. Only approved programs can use the proxy while VPN is on.",
         "Пинг" => "Latency",
@@ -218,7 +221,7 @@ pub(super) fn english(text: &str) -> &str {
         "Скопировать отчёт по этому серверу" => "Copy redacted report for this server",
         "Основной Chrome" => "Regular Chrome profile",
         "Готово. Расширение на связи." => "Ready. Extension connected.",
-        "Откройте расширение VLESS в Chrome. Подключиться можно прямо в браузере." => "Open the VLESS extension in Chrome to connect directly from your browser.",
+        "Откройте расширение Onyx VPN в Chrome. Подключиться можно прямо в браузере." => "Open the Onyx VPN extension in Chrome to connect directly from your browser.",
         "К подключению" => "Go to Connection",
         "Вернуть отдельное окно" => "Use a separate window",
         "Расширение уже установлено. Сейчас VPN открывается в отдельном окне." => "The extension is installed. VPN currently opens in a separate window.",
@@ -229,7 +232,7 @@ pub(super) fn english(text: &str) -> &str {
         "В поле «Папка» нажмите Ctrl+V и «Выбор папки»." => "Press Ctrl+V in the Folder field and click Select Folder.",
         "Скопировать путь ещё раз" => "Copy path again",
         "Ждём ответа расширения…" => "Waiting for the extension…",
-        "Уже установили? На странице chrome://extensions включите VLESS Chrome Client или нажмите кнопку обновления на его карточке." => "Already installed? On chrome://extensions, enable VLESS Chrome Client or click Reload on its card.",
+        "Уже установили? На странице chrome://extensions включите Onyx VPN или нажмите кнопку обновления на его карточке." => "Already installed? On chrome://extensions, enable Onyx VPN or click Reload on its card.",
         "Открыть страницу ещё раз" => "Reopen page",
         "Откройте основной Chrome. Если расширение уже установлено, оно подключится само." => "Open your regular Chrome profile. The extension will connect automatically if installed.",
         "Используйте обычное окно Chrome со своими аккаунтами." => "Use your regular Chrome window and stay signed in.",

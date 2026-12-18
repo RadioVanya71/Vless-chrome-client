@@ -43,17 +43,96 @@ fn mode_switch(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>, compac
         });
 }
 
-fn summary(
+fn power(ui: &mut egui::Ui, rect: egui::Rect, s: &State, cmds: &mut Vec<Command>, compact: bool) {
+    use egui::{vec2, Stroke};
+    let label = tr(
+        ui.ctx(),
+        match (s.desired, s.current.is_some()) {
+            (false, _) => "Подключить",
+            (true, false) => "Отменить",
+            (true, true) => "Отключить",
+        },
+    );
+    let enabled = s.desired || (s.proxy_ready && s.config.can_connect());
+    let response = ui.interact(
+        rect,
+        ui.id().with("power"),
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let p = ui.painter();
+    let fill = if !enabled {
+        MUTED
+    } else if response.is_pointer_button_down_on() {
+        ACCENT
+    } else if response.hovered() || response.has_focus() {
+        Color32::from_rgb(204, 231, 255)
+    } else {
+        Color32::from_rgb(248, 250, 255)
+    };
+    p.rect_filled(rect, 30., fill);
+    let text = p.layout_no_wrap(
+        label.into(),
+        egui::FontId::proportional(if compact { 18. } else { 22. }),
+        BG,
+    );
+    let r = if compact { 7. } else { 9. };
+    let center = rect.center() - vec2(text.size().x / 2. + 6., 0.);
+    let stroke = Stroke::new(2.6_f32, BG);
+    p.add(egui::Shape::line(
+        (0..=32)
+            .map(|i| {
+                let angle = 0.66 + i as f32 * (std::f32::consts::TAU - 1.32) / 32.;
+                center + vec2(angle.sin(), -angle.cos()) * r
+            })
+            .collect(),
+        stroke,
+    ));
+    p.line_segment([center - vec2(0., r + 2.), center], stroke);
+    p.galley(
+        rect.center() - text.size() / 2. + vec2(r + 6., 0.),
+        text,
+        BG,
+    );
+    if enabled
+        && response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+    {
+        cmds.push(if s.desired {
+            Command::Disconnect
+        } else {
+            connect_command(&s.config.settings)
+        });
+    }
+}
+
+fn hero(
     ui: &mut egui::Ui,
     s: &State,
+    cmds: &mut Vec<Command>,
     selected: Option<&str>,
-    latency: Option<f64>,
     connected: bool,
     pending: bool,
 ) {
+    use egui::{vec2, FontId, Rect};
+    let screen = ui.ctx().screen_rect();
+    let height = (screen.height() * 0.41)
+        .min(ui.available_height() - 215.)
+        .clamp(128., 390.);
+    let small = height < 245.;
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
+    let rect = Rect::from_x_y_ranges(screen.x_range(), rect.y_range());
+    let confirmed = connected && !pending;
+    world::paint(ui, rect, s, confirmed);
     let (status, color) = if pending {
         ("Прокси Chrome не подтверждён", WARN)
-    } else if connected {
+    } else if confirmed {
         ("VPN подключён", GOOD)
     } else if s.desired {
         (s.status.as_str(), WARN)
@@ -62,28 +141,6 @@ fn summary(
     } else {
         (s.status.as_str(), ERROR)
     };
-    ui.spacing_mut().item_spacing.y = 5.;
-    let large = ui.available_width() > 235.;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 7.;
-        let (dot, _) = ui.allocate_exact_size(egui::vec2(9., 10.), egui::Sense::hover());
-        let ink = tone(ui.ctx(), if color == TEXT { MUTED } else { color });
-        ui.painter().circle_filled(dot.center(), 4., ink);
-        ui.add(egui::Label::new(RichText::new(tr(ui.ctx(), status)).size(14.).color(ink)).wrap());
-        if connected && large && !pending {
-            let elapsed = model::now().saturating_sub(s.last_switch.unwrap_or_else(model::now));
-            muted(
-                ui,
-                format!(
-                    " ·  {}   ·   {:02}:{:02}:{:02}",
-                    ms(latency),
-                    elapsed / 3600,
-                    elapsed / 60 % 60,
-                    elapsed % 60
-                ),
-            );
-        }
-    });
     let name = selected.unwrap_or_else(|| {
         tr(
             ui.ctx(),
@@ -94,67 +151,74 @@ fn summary(
             },
         )
     });
-    ui.add(
-        egui::Label::new(
-            RichText::new(name)
-                .color(tone(ui.ctx(), TEXT))
-                .size(if large { 22. } else { 18. })
-                .strong(),
-        )
-        .truncate(),
-    )
-    .on_hover_text(name);
-    if connected && (!large || pending) {
+    let missing = confirmed
+        && s.config.settings.map_location
+        && s.current
+            .and_then(|id| s.quality.get(&id)?.map_exit.as_ref())
+            .is_none();
+    let detail = if confirmed {
         let elapsed = model::now().saturating_sub(s.last_switch.unwrap_or_else(model::now));
-        muted(
-            ui,
-            format!(
-                "{}   ·   {:02}:{:02}:{:02}",
-                ms(latency),
-                elapsed / 3600,
-                elapsed / 60 % 60,
-                elapsed % 60
-            ),
-        );
-    }
-}
-
-const ACTION_WIDTH: f32 = 182.;
-
-fn actions(ui: &mut egui::Ui, s: &State, cmds: &mut Vec<Command>, connected: bool) {
-    let width = ui.available_width();
-    ui.spacing_mut().item_spacing.y = 3.;
-    if s.desired {
-        let label = if s.current.is_some() {
-            "Отключить"
+        format!(
+            "{:02}:{:02}:{:02}",
+            elapsed / 3600,
+            elapsed / 60 % 60,
+            elapsed % 60
+        )
+    } else {
+        name.to_owned()
+    };
+    let button = Rect::from_center_size(
+        rect.center_bottom() - vec2(0., if small { (height * 0.23).min(42.) } else { 59. }),
+        if small {
+            vec2(198., 39.)
         } else {
-            "Отменить"
-        };
-        if ui.add_sized([width, 40.], action(ui, label)).clicked() {
-            cmds.push(Command::Disconnect);
-        }
-        if connected && !s.config.settings.main_chrome {
-            let label = format!(
+            vec2(240., 52.)
+        },
+    );
+    let line = |label: &str, y: f32, size: f32, ink: Color32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            label.to_owned(),
+            FontId::proportional(size),
+            ink,
+        );
+        job.wrap.max_width = rect.width() - 28.;
+        job.wrap.max_rows = 1;
+        let galley = ui.painter().layout_job(job);
+        let area = Rect::from_center_size(egui::pos2(rect.center().x, y), galley.size());
+        ui.painter().galley(area.min, galley, ink);
+        area
+    };
+    let status = tr(ui.ctx(), status);
+    let title = line(
+        status,
+        button.top() - if small { 31. } else { 49. },
+        if small { 17. } else { 24. },
+        color,
+    );
+    ui.interact(title, ui.id().with("status"), egui::Sense::hover())
+        .on_hover_text(status);
+    let subtitle = line(
+        &detail,
+        button.top() - if small { 13. } else { 20. },
+        if small { 13. } else { 16. },
+        Color32::from_rgb(210, 223, 243),
+    );
+    ui.interact(subtitle, ui.id().with("selection"), egui::Sense::hover())
+        .on_hover_text(if missing {
+            tr(ui.ctx(), "Местоположение выхода неизвестно")
+        } else {
+            name
+        });
+    let launch = connected && !s.config.settings.main_chrome;
+    if !small || launch {
+        let target = if s.config.settings.main_chrome {
+            tr(ui.ctx(), "Основной Chrome").to_owned()
+        } else if launch {
+            format!(
                 "{} {}",
                 tr(ui.ctx(), "Открыть"),
                 s.config.settings.browser.label()
-            );
-            if ui.link(RichText::new(label).size(13.)).clicked() {
-                cmds.push(Command::Chrome);
-            }
-        }
-    } else {
-        if ui
-            .add_enabled(
-                s.proxy_ready && s.config.can_connect(),
-                action(ui, "Подключить").min_size(egui::vec2(width, 40.)),
             )
-            .clicked()
-        {
-            cmds.push(connect_command(&s.config.settings));
-        }
-        let target = if s.config.settings.main_chrome {
-            tr(ui.ctx(), "Основной Chrome").to_owned()
         } else {
             format!(
                 "{} · {}",
@@ -162,8 +226,36 @@ fn actions(ui: &mut egui::Ui, s: &State, cmds: &mut Vec<Command>, connected: boo
                 tr(ui.ctx(), "отдельно")
             )
         };
-        muted(ui, target);
+        let area = if small {
+            ui.painter().text(
+                rect.right_bottom() + vec2(-9., -14.),
+                egui::Align2::RIGHT_BOTTOM,
+                tr(ui.ctx(), "Открыть"),
+                FontId::proportional(12.),
+                ACCENT,
+            )
+        } else {
+            line(
+                &target,
+                rect.bottom() - 17.,
+                14.,
+                if launch { ACCENT } else { MUTED },
+            )
+        };
+        if launch
+            && ui
+                .interact(
+                    area.expand(3.),
+                    ui.id().with("open-browser"),
+                    egui::Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+        {
+            cmds.push(Command::Chrome);
+        }
     }
+    power(ui, button, s, cmds, small);
 }
 
 pub(super) fn refresh_button(
@@ -269,40 +361,15 @@ pub(super) fn show(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) ->
         ui.make_persistent_id("connection-details"),
         false,
     );
-    let name = selected.map(|v| v.label().to_owned());
-    let panel = egui::Frame::new()
-        .fill(tone(ui.ctx(), SURFACE))
-        .stroke(egui::Stroke::new(1_f32, tone(ui.ctx(), BORDER)))
-        .corner_radius(16.)
-        .inner_margin(if compact { 10. } else { 14. });
-    panel.show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.spacing_mut().item_spacing = if compact {
-            egui::vec2(6., 6.)
-        } else {
-            egui::vec2(12., 10.)
-        };
-        ui.horizontal(|ui| {
-            let right = ACTION_WIDTH;
-            let left = ui.available_width() - right - ui.spacing().item_spacing.x;
-            ui.allocate_ui_with_layout(
-                egui::vec2(left, 64.),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_width(left);
-                    ui.add_space(4.);
-                    summary(ui, s, name.as_deref(), latency, connected, pending);
-                },
-            );
-            ui.allocate_ui_with_layout(
-                egui::vec2(right, 64.),
-                egui::Layout::top_down(egui::Align::Center),
-                |ui| {
-                    ui.set_width(right);
-                    actions(ui, s, cmds, connected);
-                },
-            );
-        });
+    hero(
+        ui,
+        s,
+        cmds,
+        selected.map(model::Server::label),
+        connected,
+        pending,
+    );
+    ui.scope(|ui| {
         if pending {
             next = extension_notice(ui, s);
         }
@@ -317,7 +384,7 @@ pub(super) fn show(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) ->
                 if ui
                     .add(
                         egui::Button::new(tr(ui.ctx(), label))
-                            .min_size(egui::vec2(ACTION_WIDTH, 34.)),
+                            .min_size(egui::vec2(if compact { 128. } else { 152. }, 32.)),
                     )
                     .clicked()
                 {

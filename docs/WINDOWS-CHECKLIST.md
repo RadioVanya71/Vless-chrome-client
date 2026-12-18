@@ -1,4 +1,4 @@
-# Проверка VLESS Chrome Client в Windows 10 и 11
+# Проверка Onyx VPN в Windows 10 и 11
 
 ## Запуск от обычного пользователя
 

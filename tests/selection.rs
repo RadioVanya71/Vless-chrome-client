@@ -214,6 +214,7 @@ fn hidden_lte_is_never_chosen_even_as_an_active_or_backup_primary() {
 
 fn location(country: &str, city: &str, asn: u32) -> Location {
     Location {
+        coordinates: None,
         country: country.into(),
         city: Some(city.into()),
         asn: Some(asn),

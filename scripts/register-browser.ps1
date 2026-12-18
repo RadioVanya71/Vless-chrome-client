@@ -27,7 +27,7 @@ if (-not (Test-Path -LiteralPath $Executable -PathType Leaf)) { throw 'Native ho
 New-Item -ItemType Directory -Force -Path $Directory | Out-Null
 $Registration = @{
     name = $Name
-    description = 'VLESS Chrome Client'
+    description = 'Onyx VPN'
     path = $Executable
     type = 'stdio'
     allowed_origins = @('chrome-extension://bmpdgpekoecdllipaagnmnmgipmfpphk/')

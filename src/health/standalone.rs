@@ -214,6 +214,19 @@ async fn subscription_to_browser_without_external_proxy() {
                 .status(),
             204
         );
+        // The local HTTPS fixture reports Berlin for the actual tunnel.
+        // Both manual and automatic modes must publish it to the UI.
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                if let Some(loc) = state.lock().unwrap().quality[&id].map_exit.as_ref() {
+                    assert_eq!(loc.coordinates, Some([13405, 52520]));
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(60)).await;
+            }
+        })
+        .await
+        .expect("verified VPN exit was not located");
         let remote_name = std::env::var("VLESS_BROWSER_TARGET").unwrap();
         assert_eq!(client.get(&remote_name).send().await.unwrap().status(), 200);
         #[cfg(windows)]
@@ -503,6 +516,7 @@ async fn country_lock_rejects_a_changed_exit_before_publishing_the_route() {
         ..Config::default()
     };
     let old = Location {
+        coordinates: None,
         country: "NL".into(),
         city: None,
         asn: None,

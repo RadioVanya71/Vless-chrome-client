@@ -67,7 +67,7 @@ impl Setup {
                     );
                     muted(
                         ui,
-                        "Откройте расширение VLESS в Chrome. Подключиться можно прямо в браузере.",
+                        "Откройте расширение Onyx VPN в Chrome. Подключиться можно прямо в браузере.",
                     );
                     ui.horizontal_wrapped(|ui| {
                         go_home = ui.add(action(ui, "К подключению")).clicked();
@@ -123,7 +123,7 @@ impl Setup {
                     }
                 });
                 if delayed && matches!(self, Self::Waiting { .. }) {
-                    muted(ui, "Уже установили? На странице chrome://extensions включите VLESS Chrome Client или нажмите кнопку обновления на его карточке.");
+                    muted(ui, "Уже установили? На странице chrome://extensions включите Onyx VPN или нажмите кнопку обновления на его карточке.");
                     if ui
                         .button(tr(ui.ctx(), "Открыть страницу ещё раз"))
                         .clicked()

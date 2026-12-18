@@ -245,7 +245,7 @@ fn write_bridge(root: &Path, dir: &Path) -> Result<PathBuf> {
     let dest = bridge_path(dir);
     let manifest = serde_json::json!({
         "name":crate::native::HOST, "type":"stdio", "path":path,
-        "description":"VLESS Chrome Client",
+        "description":"Onyx VPN",
         "allowed_origins":[crate::native::extension_origin()]
     });
     write_changed(&dest, &serde_json::to_vec_pretty(&manifest)?)?;

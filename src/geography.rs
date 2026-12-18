@@ -45,6 +45,9 @@ pub struct AutoMemory {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Location {
     pub country: String,
+    /// Approximate longitude and latitude in thousandths of a degree. Session only.
+    #[serde(skip)]
+    pub coordinates: Option<[i32; 2]>,
     pub city: Option<String>,
     pub asn: Option<u32>,
 }
@@ -53,6 +56,10 @@ pub struct Location {
 struct Report {
     ip: std::net::IpAddr,
     country_code: String,
+    #[serde(default)]
+    longitude: serde_json::Value,
+    #[serde(default)]
+    latitude: serde_json::Value,
     city: Option<String>,
     asn: Option<u32>,
 }
@@ -73,7 +80,17 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<Location> {
         .city
         .map(|c| c.trim().to_lowercase())
         .filter(|c| !c.is_empty() && c.len() <= 128 && !c.chars().any(char::is_control));
+    // Malformed optional fields must not break country locking.
+    let coordinates = data
+        .longitude
+        .as_f64()
+        .zip(data.latitude.as_f64())
+        .filter(|(x, y)| {
+            city.is_some() && x.abs() <= 180. && y.abs() <= 90. && (*x != 0. || *y != 0.)
+        })
+        .map(|(x, y)| [(x * 1000.).round() as i32, (y * 1000.).round() as i32]);
     Some(Location {
+        coordinates,
         country: code,
         city,
         asn: data.asn.filter(|n| *n != 0),

@@ -238,6 +238,7 @@ pub struct Settings {
     pub concurrency: usize,
     pub timeout_secs: u64,
     pub subscription_hours: u64,
+    pub map_location: bool,
     pub hide_lte: bool,
     pub main_chrome: bool,
     pub auto_updates: bool,
@@ -268,6 +269,7 @@ impl Default for Settings {
             concurrency: 3,
             timeout_secs: 8,
             subscription_hours: 24,
+            map_location: true,
             hide_lte: false,
             main_chrome: false,
             auto_updates: true,
@@ -406,6 +408,8 @@ impl Default for Config {
 }
 #[derive(Clone, Default, Debug)]
 pub struct Quality {
+    /// Display only. Never used to authorize an automatic route.
+    pub map_exit: Option<crate::geography::Location>,
     pub location: Option<crate::geography::Location>,
     pub located_at: Option<u64>,
     pub last_error: Option<String>,

@@ -411,7 +411,7 @@ pub mod windows {
             });
             let reply = match result {
                 Ok(Ok(reply)) => reply,
-                _ => serde_json::to_vec(&Reply::error("Откройте приложение VLESS Chrome Client"))?,
+                _ => serde_json::to_vec(&Reply::error("Откройте приложение Onyx VPN"))?,
             };
             output.write_all(&(reply.len() as u32).to_le_bytes())?;
             output.write_all(&reply)?;

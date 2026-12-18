@@ -11,6 +11,7 @@ mod design;
 mod features;
 mod home;
 mod labels;
+mod world;
 
 const BG: Color32 = Color32::from_rgb(11, 16, 27);
 const RAIL: Color32 = Color32::from_rgb(15, 21, 34);
@@ -440,7 +441,9 @@ impl App {
         traffic_bar(ctx, &s.traffic, s.config.settings.language);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(tone(ctx, BG)).inner_margin(
-                if ctx.screen_rect().width() < 700. || ctx.screen_rect().height() < 540. {
+                if self.page == Page::Connection {
+                    egui::Margin::symmetric(12, 0)
+                } else if ctx.screen_rect().width() < 700. || ctx.screen_rect().height() < 540. {
                     egui::Margin::symmetric(12, 10)
                 } else {
                     egui::Margin::symmetric(20, 18)
@@ -462,14 +465,14 @@ impl App {
                             } else {
                                 12.
                             };
+                            if let Some(page) = home::show(ui, &mut s, &mut cmds) {
+                                self.page = page;
+                            }
                             source_picker(ui, &mut s, &mut cmds);
                             if self.previous_source != s.config.selected_subscription {
                                 self.previous_source = s.config.selected_subscription;
                                 self.search.clear();
                                 self.details = None;
-                            }
-                            if let Some(page) = home::show(ui, &mut s, &mut cmds) {
-                                self.page = page;
                             }
                             if s.config.visible_servers().next().is_some() {
                                 servers(
@@ -945,8 +948,19 @@ fn servers(
             .find(|p| Some(p.id) == active)
             .and_then(|p| p.source)
     });
-    let tight =
-        ui.ctx().screen_rect().height() < 500. && s.updates.ready.is_some() && !s.updates.dismissed;
+    let mut sort_picker = |ui: &mut egui::Ui| {
+        ui.spacing_mut().interact_size.y = 30.;
+        egui::ComboBox::from_id_salt("server-sort")
+            .width(110.)
+            .selected_text(tr(ui.ctx(), sort.label()))
+            .show_ui(ui, |ui| {
+                for item in [Sort::Name, Sort::Latency, Sort::Stability] {
+                    ui.selectable_value(sort, item, tr(ui.ctx(), item.label()));
+                }
+            });
+    };
+    let wide = ui.available_width() >= 710.;
+    let tight = ui.ctx().screen_rect().height() < 500.;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = if compact { 6. } else { 10. };
         if !tight {
@@ -969,23 +983,18 @@ fn servers(
                 cmds.push(Command::CheckAll);
             }
             home::refresh_button(ui, s, cmds, source);
-            if tight {
+            if wide {
+                sort_picker(ui);
+            }
+            if tight || wide {
                 search_box(ui, search);
             }
         });
     });
-    if !tight {
+    if !tight && !wide {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().interact_size.y = 30.;
-                egui::ComboBox::from_id_salt("server-sort")
-                    .width(110.)
-                    .selected_text(tr(ui.ctx(), sort.label()))
-                    .show_ui(ui, |ui| {
-                        for item in [Sort::Name, Sort::Latency, Sort::Stability] {
-                            ui.selectable_value(sort, item, tr(ui.ctx(), item.label()));
-                        }
-                    });
+                sort_picker(ui);
                 search_box(ui, search);
             });
         });
@@ -1026,35 +1035,37 @@ fn servers(
     ui.spacing_mut().item_spacing.y = 0.0;
     let width = ui.available_width();
     let compact = width < 490.0;
-    let (header, _) = ui.allocate_exact_size(egui::vec2(width, 27.0), egui::Sense::hover());
     let auto = s.config.mode == Mode::Automatic;
     let backup = s.config.mode == Mode::Backup;
-    let columns = ServerColumns::new(header, backup);
-    ui.painter().rect_filled(header, 4.0, tone(ui.ctx(), HERO));
-    for (x, label) in [
-        (columns.name.left(), "Сервер"),
-        (columns.status.left(), "Пинг"),
-        (columns.auto.left(), "Авто"),
-    ] {
-        if label == "Авто" && !backup {
-            continue;
+    if backup || tight {
+        let (header, _) = ui.allocate_exact_size(egui::vec2(width, 27.0), egui::Sense::hover());
+        let columns = ServerColumns::new(header, backup);
+        ui.painter().rect_filled(header, 4.0, tone(ui.ctx(), HERO));
+        for (x, label) in [
+            (columns.name.left(), "Сервер"),
+            (columns.status.left(), "Пинг"),
+            (columns.auto.left(), "Авто"),
+        ] {
+            if label == "Авто" && !backup {
+                continue;
+            }
+            ui.painter().text(
+                egui::pos2(x, header.center().y),
+                egui::Align2::LEFT_CENTER,
+                tr(ui.ctx(), label),
+                egui::FontId::proportional(12.0),
+                tone(ui.ctx(), MUTED),
+            );
         }
-        ui.painter().text(
-            egui::pos2(x, header.center().y),
-            egui::Align2::LEFT_CENTER,
-            tr(ui.ctx(), label),
-            egui::FontId::proportional(12.0),
-            tone(ui.ctx(), MUTED),
-        );
-    }
-    for (rect, order) in [(columns.name, Sort::Name), (columns.status, Sort::Latency)] {
-        if ui
-            .interact(rect, ui.id().with(order.label()), egui::Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(tr(ui.ctx(), order.label()))
-            .clicked()
-        {
-            *sort = order;
+        for (rect, order) in [(columns.name, Sort::Name), (columns.status, Sort::Latency)] {
+            if ui
+                .interact(rect, ui.id().with(order.label()), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(tr(ui.ctx(), order.label()))
+                .clicked()
+            {
+                *sort = order;
+            }
         }
     }
     let h = ui.available_height().max(85.);
@@ -1101,7 +1112,15 @@ fn servers(
                     } else {
                         RAIL
                     };
-                    ui.painter().rect_filled(row, 0.0, tone(ui.ctx(), fill));
+                    ui.painter().rect_filled(
+                        row,
+                        6.0,
+                        if active && ui.ctx().theme() == egui::Theme::Dark {
+                            Color32::from_rgb(17, 49, 59)
+                        } else {
+                            tone(ui.ctx(), fill)
+                        },
+                    );
                     if marked {
                         ui.painter().rect_filled(
                             egui::Rect::from_min_size(row.min, egui::vec2(3.0, row.height())),
@@ -1603,6 +1622,11 @@ fn settings(
             }
         });
     });
+    if ui.checkbox(&mut c.map_location, tr(ui.ctx(), "Показывать выход VPN на карте"))
+        .on_hover_text(tr(ui.ctx(), "Город определяется через IP.SB по VPN. Проверки страны в режиме «Авто» работают отдельно."))
+        .changed() {
+        cmds.push(Command::Save);
+    }
     auto_preferences(ui, state, cmds);
     let c = &mut state.config.settings;
     update_controls(ui, c, &mut state.updates, cmds);
@@ -2431,5 +2455,56 @@ mod tests {
             .iter()
             .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("LTE"))));
         text_rect(&manual, "Выбрать сервер");
+    }
+    #[test]
+    fn map_follows_only_the_confirmed_exit_in_every_mode() {
+        for mode in [Mode::Manual, Mode::Automatic, Mode::Backup] {
+            let ctx = egui::Context::default();
+            let (mut app, _rx) = home_fixture(&ctx, mode, true);
+            let render = |app: &mut App, time| {
+                ctx.run(
+                    egui::RawInput {
+                        time: Some(time),
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(960., 720.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| app.render(ctx),
+                )
+            };
+            let has = |frame: &egui::FullOutput, name: &str| {
+                frame
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==name))
+            };
+            {
+                let mut s = app.state.lock().unwrap();
+                let id = s.current.unwrap();
+                s.quality.get_mut(&id).unwrap().map_exit=crate::geography::parse(br#"{"ip":"203.0.113.1","country_code":"NL","city":"Amsterdam","longitude":4.90,"latitude":52.37}"#);
+                s.status = "Проверка соединения браузера…".into();
+            }
+            render(&mut app, 0.);
+            assert!(!has(&render(&mut app, 2.), "Амстердам"));
+            app.state.lock().unwrap().status = "Подключено".into();
+            render(&mut app, 3.);
+            let connected = render(&mut app, 5.);
+            assert!(has(&connected, "Амстердам"));
+            assert!((text_rect(&connected, "Отключить").center().x - 480.).abs() < 25.);
+            {
+                let mut s = app.state.lock().unwrap();
+                let id = s.config.servers[1].id;
+                s.current = Some(id);
+                let q = s.quality.entry(id).or_default();
+                q.current_ms = Some(102.);
+                q.map_exit=crate::geography::parse(br#"{"ip":"203.0.113.2","country_code":"JP","city":"Tokyo","longitude":139.69,"latitude":35.68}"#);
+            }
+            assert!(!has(&render(&mut app, 6.), "Амстердам"));
+            assert!(has(&render(&mut app, 8.), "Токио"));
+            app.state.lock().unwrap().config.settings.map_location = false;
+            assert!(!has(&render(&mut app, 9.), "Токио"));
+        }
     }
 }

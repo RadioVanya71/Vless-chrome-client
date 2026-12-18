@@ -93,10 +93,10 @@ fn start(background: bool) -> anyhow::Result<()> {
     let app_state = state.clone();
     let result = if show {
         eframe::run_native(
-            concat!("VLESS Chrome Client ", env!("CARGO_PKG_VERSION")),
+            concat!("Onyx VPN ", env!("CARGO_PKG_VERSION")),
             eframe::NativeOptions {
                 viewport: eframe::egui::ViewportBuilder::default()
-                    .with_inner_size([820.0, 628.0])
+                    .with_inner_size([960.0, 720.0])
                     .with_min_inner_size([480.0, 440.0]),
                 ..Default::default()
             },
@@ -141,10 +141,7 @@ fn main() {
         {
             use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
             let text: Vec<u16> = e.to_string().encode_utf16().chain(Some(0)).collect();
-            let title: Vec<u16> = "VLESS Chrome Client"
-                .encode_utf16()
-                .chain(Some(0))
-                .collect();
+            let title: Vec<u16> = "Onyx VPN".encode_utf16().chain(Some(0)).collect();
             unsafe {
                 MessageBoxW(
                     std::ptr::null_mut(),

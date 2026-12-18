@@ -50,20 +50,29 @@ pub(super) fn configure(ctx: &egui::Context) {
 }
 
 fn brand(ui: &mut egui::Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(25., 24.), egui::Sense::hover());
-    let p = ui.painter();
-    let pt = |x, y| rect.center() + vec2(x, y);
-    p.add(egui::Shape::convex_polygon(
-        vec![pt(-12., -9.), pt(-5., -9.), pt(3., 9.), pt(-3., 9.)],
-        tone(ui.ctx(), ACCENT),
-        Stroke::NONE,
-    ));
-    p.add(egui::Shape::convex_polygon(
-        vec![pt(6., -9.), pt(13., -9.), pt(3., 9.), pt(0., 2.)],
-        tone(ui.ctx(), GOOD),
-        Stroke::NONE,
-    ));
-    ui.label(RichText::new("VLESS").size(17.).strong());
+    let (rect, _) = ui.allocate_exact_size(vec2(29., 30.), egui::Sense::hover());
+    let vertex = |i: usize, radius: f32| {
+        let angle = i as f32 * std::f32::consts::TAU / 6.;
+        rect.center() + vec2(angle.sin(), -angle.cos()) * radius
+    };
+    for (i, color) in [0x219cff, 0x106af4, 0x22aaff, 0x1558d7, 0x078aff, 0x36baff]
+        .into_iter()
+        .enumerate()
+    {
+        let ink = Color32::from_rgb((color >> 16) as u8, (color >> 8) as u8, color as u8);
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                vertex(i, 15.),
+                vertex(i + 1, 15.),
+                vertex(i + 1, 7.),
+                vertex(i, 7.),
+            ],
+            ink,
+            Stroke::NONE,
+        ));
+    }
+    ui.label(RichText::new("Onyx VPN").size(18.).strong())
+        .on_hover_text(concat!("Onyx VPN  ", env!("CARGO_PKG_VERSION")));
 }
 
 const PAGES: [Page; 6] = [
@@ -175,64 +184,69 @@ pub(super) fn navigation(ctx: &egui::Context, lang: Language, current: &mut Page
             });
         return;
     }
-    egui::SidePanel::left("sidebar")
-        .exact_width(156.)
-        .resizable(false)
-        .frame(frame.inner_margin(egui::Margin::symmetric(10, 16)))
+    let wide = ctx.screen_rect().width() >= 920.;
+    egui::TopBottomPanel::top("navigation")
+        .exact_height(50.)
+        .frame(frame.inner_margin(egui::Margin::symmetric(12, 0)))
         .show(ctx, |ui| {
-            ui.spacing_mut().item_spacing = vec2(8., 5.);
-            ui.horizontal(|ui| {
-                ui.add_space(10.);
-                brand(ui);
-            });
-            ui.add_space(20.);
-            for page in PAGES {
-                let active = *current == page;
-                let (r, response) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 40.), egui::Sense::click());
-                response.widget_info(|| {
-                    egui::WidgetInfo::selected(
-                        egui::WidgetType::SelectableLabel,
-                        true,
-                        active,
-                        page.label(lang),
-                    )
+            ui.spacing_mut().item_spacing = vec2(6., 0.);
+            ui.horizontal_centered(|ui| {
+                if ctx.screen_rect().width() >= 780. {
+                    brand(ui);
+                    ui.add_space(if wide { 24. } else { 6. });
+                }
+                let font = egui::FontId::proportional(if wide { 15. } else { 13.5 });
+                let labels = PAGES.map(|page| {
+                    ui.painter()
+                        .layout_no_wrap(page.label(lang).to_owned(), font.clone(), Color32::WHITE)
+                        .size()
+                        .x
                 });
-                let hover = response.hovered() || response.has_focus();
-                if active || hover {
-                    ui.painter().rect_filled(
-                        r,
-                        9.,
-                        tone(ctx, if active { ACTIVE_NAV } else { SURFACE }),
+                let extra = (ui.available_width() - labels.iter().sum::<f32>() - 31.) / 6.;
+                for (page, width) in PAGES.into_iter().zip(labels) {
+                    let active = *current == page;
+                    let (r, response) =
+                        ui.allocate_exact_size(vec2(width + extra, 50.), egui::Sense::click());
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::SelectableLabel,
+                            true,
+                            active,
+                            page.label(lang),
+                        )
+                    });
+                    let hover = response.hovered() || response.has_focus();
+                    let ink = tone(ctx, if active || hover { TEXT } else { MUTED });
+                    let offset = if wide && extra > 30. { 12. } else { 0. };
+                    if offset > 0. {
+                        icon(
+                            ui,
+                            page,
+                            r.center() - vec2(width / 2. + 3., 0.),
+                            if active { tone(ctx, ACCENT) } else { ink },
+                        );
+                    }
+                    ui.painter().text(
+                        r.center() + vec2(offset, 0.),
+                        egui::Align2::CENTER_CENTER,
+                        page.label(lang),
+                        font.clone(),
+                        ink,
                     );
+                    if active || hover {
+                        let y = r.bottom() - 1.5;
+                        ui.painter().line_segment(
+                            [pos2(r.left() + 6., y), pos2(r.right() - 6., y)],
+                            Stroke::new(if active { 3_f32 } else { 1_f32 }, tone(ctx, ACCENT)),
+                        );
+                    }
+                    if response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        *current = page;
+                    }
                 }
-                let ink = tone(
-                    ctx,
-                    if active {
-                        ACCENT
-                    } else if hover {
-                        TEXT
-                    } else {
-                        MUTED
-                    },
-                );
-                icon(ui, page, r.left_center() + vec2(20., 0.), ink);
-                ui.painter().text(
-                    r.left_center() + vec2(39., 0.),
-                    egui::Align2::LEFT_CENTER,
-                    page.label(lang),
-                    egui::FontId::proportional(14.),
-                    ink,
-                );
-                if response
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    *current = page;
-                }
-            }
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                muted(ui, concat!("VLESS  ", env!("CARGO_PKG_VERSION")));
             });
         });
 }
