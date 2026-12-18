@@ -423,7 +423,9 @@ pub(crate) async fn run_with_browser(
     let mut last_traffic = Instant::now();
     loop {
         let cmd = tokio::select! {c=rx.recv()=>Some(c.unwrap_or(Command::Shutdown)),_=ticker.tick()=>None};
+        let mut pending_sync = None;
         let cmd = if let Some(Command::Native(request, response)) = cmd {
+            let sync = matches!(request, native::Request::Sync { .. });
             let (reply, changed, action) = {
                 let mut s = state.lock().unwrap();
                 let ready = paths.ready(s.config.settings.core);
@@ -433,7 +435,13 @@ pub(crate) async fn run_with_browser(
                 publish_rules(&state, &rules_tx);
                 save(&state, &dir);
             }
-            let _ = response.send(reply);
+            // Chrome can start connecting as soon as it receives a sync reply.
+            // A change of scope may still need to close and rebind listeners.
+            if sync && reply.use_proxy {
+                pending_sync = Some((response, reply));
+            } else {
+                let _ = response.send(reply);
+            }
             action
         } else {
             cmd
@@ -686,6 +694,9 @@ pub(crate) async fn run_with_browser(
             s.status = "Локальный прокси остановился".into();
             s.desired = false;
             break;
+        }
+        if let Some((response, reply)) = pending_sync {
+            let _ = response.send(reply);
         }
         if importer.as_ref().is_some_and(|j| j.is_finished()) {
             if let Ok(results) = importer.take().unwrap().await {

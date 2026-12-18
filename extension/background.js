@@ -11,7 +11,6 @@ let replyScope;
 let siteScope = "http";
 let blocked = false;
 let snapshot;
-let installedPolicy;
 
 let active = null;
 let problem = "";
@@ -28,7 +27,6 @@ function allowed(setting) {
 
 async function clear() {
   active = null;
-  installedPolicy = null;
   // clear only this extension's preference, restoring any previous settings.
   try {
     await proxy.clear({scope});
@@ -39,36 +37,42 @@ async function clear() {
 
 // Keep the rule order used by the local HTTP gateway. Only the domain and
 // routing decision enter the in-memory PAC. Never interpolate unchecked code.
-function emergencyPolicy(snapshot) {
+function sitePolicy(snapshot, port) {
   const valid = snapshot && Array.isArray(snapshot.rules) && ["except", "selected"].includes(snapshot.mode);
   const rules = valid ? snapshot.rules.filter(r => r.enabled).map(r => [
-    r.domain, r.matching, r.action === "Direct"
+    r.domain, r.matching, r.action
   ]) : [];
   const fallback = valid && snapshot.mode === "selected";
   return `function FindProxyForURL(url, host) {
     var rules = ${JSON.stringify(rules)};
     var deny = "HTTPS 127.0.0.1:1";
+    var vpn = ${port ? JSON.stringify("PROXY 127.0.0.1:" + port) : "deny"};
     host = host.toLowerCase().replace(/[.]$/, "").replace(/^\\[|\\]$/g, "");
     for (var i = 0; i < rules.length; i++) {
       var domain = rules[i][0], kind = rules[i][1];
       if ((kind !== "Wildcard" && host === domain) ||
           (kind !== "Exact" && host.slice(-domain.length - 1) === "." + domain)) {
-        return rules[i][2] ? "DIRECT" : deny;
+        if (rules[i][2] === "Direct") return "DIRECT";
+        return rules[i][2] === "Vpn" ? vpn : deny;
       }
     }
     return ${fallback ? '"DIRECT"' : "deny"};
   }`;
 }
 
+function policyMatches(value, data) {
+  return value?.mode === "pac_script" && value.pacScript?.mandatory === true
+    && value.pacScript.data === data;
+}
+
 async function protect() {
   active = null;
-  const data = emergencyPolicy(snapshot || (await chrome.storage.session.get("snapshot")).snapshot);
+  const data = sitePolicy(snapshot || (await chrome.storage.session.get("snapshot")).snapshot);
   const current = await proxy.get({incognito: false});
-  if (!owned(current) || current.value?.mode !== "pac_script" || installedPolicy !== data) {
+  if (!owned(current) || !policyMatches(current.value, data)) {
     await proxy.set({scope, value: {mode: "pac_script", pacScript: {mandatory: true, data}}});
     const actual = await proxy.get({incognito: false});
-    if (!owned(actual) || actual.value?.mode !== "pac_script") throw new Error("Chrome не подтвердил блокировку.");
-    installedPolicy = data;
+    if (!owned(actual) || !policyMatches(actual.value, data)) throw new Error("Chrome не подтвердил блокировку.");
   }
   const privacy = await rtc.get({incognito: false});
   if (!owned(privacy) || privacy.value !== "disable_non_proxied_udp") {
@@ -105,11 +109,18 @@ async function reconcile() {
     }
     return;
   }
+  if (replyScope !== mode) {
+    // Wait for this scope's listener and rules. Don't publish its port early.
+    if (kill) {
+      snapshot = {mode: "http", rules: []};
+      await chrome.storage.session.set({snapshot});
+      if (!armed) await chrome.storage.local.set({armed: true});
+      await protect();
+    }
+    return;
+  }
+  const next = Array.isArray(latest.rules) ? {mode, rules: latest.rules} : {mode: "http", rules: []};
   if (kill) {
-    // Never use an empty ruleset from the previous mode as permission
-    // to send traffic directly before the split-mode reply arrives.
-    const next = replyScope === mode && Array.isArray(latest.rules)
-      ? {mode, rules: latest.rules} : {mode: "http", rules: []};
     if (JSON.stringify(next) !== JSON.stringify(snapshot)) {
       snapshot = next;
       await chrome.storage.session.set({snapshot});
@@ -122,24 +133,31 @@ async function reconcile() {
   if (!allowed(settings) || !allowed(privacy)) {
     throw new Error("Прокси или WebRTC управляется политикой или другим расширением.");
   }
-  const rule = settings.value?.rules?.singleProxy;
+  // For selected sites, let Chrome handle ordinary traffic itself (including
+  // its normal DNS). VPN rules have exactly one proxy, with no DIRECT fallback.
+  const data = mode === "selected" ? sitePolicy(next, target) : null;
+  const matches = value => {
+    if (data) return policyMatches(value, data);
+    const rule = value?.rules?.singleProxy;
+    return value?.mode === "fixed_servers" && rule?.scheme === "http"
+      && rule.host === "127.0.0.1" && rule.port === target;
+  };
   if (owned(settings) && owned(privacy) && privacy.value === "disable_non_proxied_udp" &&
-      settings.value.mode === "fixed_servers" && rule?.scheme === "http" &&
-      rule.host === "127.0.0.1" && rule.port === target) {
+      matches(settings.value)) {
     active = target;
     return;
   }
   active = null;
   await rtc.set({scope, value: "disable_non_proxied_udp"});
   try {
-    await proxy.set({scope, value: {mode: "fixed_servers", rules: {
-      singleProxy: {scheme: "http", host: "127.0.0.1", port: target},
-      bypassList: ["<-loopback>"]
-    }}});
-    // Acknowledge only after Chrome confirms the requested port.
+    const value = data ? {mode: "pac_script", pacScript: {mandatory: true, data}} :
+      {mode: "fixed_servers", rules: {
+        singleProxy: {scheme: "http", host: "127.0.0.1", port: target},
+        bypassList: ["<-loopback>"]
+      }};
+    await proxy.set({scope, value});
     const actual = await proxy.get({incognito: false});
-    const endpoint = actual.value?.rules?.singleProxy;
-    if (!owned(actual) || endpoint?.port !== target || endpoint.host !== "127.0.0.1") {
+    if (!owned(actual) || !matches(actual.value)) {
       throw new Error("Chrome не подтвердил включение прокси.");
     }
     active = target;
@@ -261,7 +279,9 @@ async function handle(message) {
   }
   const {mode = "http", autostart = false, kill = true, armed} =
     await chrome.storage.local.get(["mode", "autostart", "kill", "armed"]);
-  return {reply, mode, autostart, kill, blocked: blocked || (!!armed && !active), active: !!active, problem};
+  const emptySelection = mode === "selected" && replyScope === mode && latest?.use_proxy &&
+    Array.isArray(latest.rules) && !latest.rules.some(r => r.enabled && r.action === "Vpn");
+  return {reply, mode, autostart, kill, emptySelection, blocked: blocked || (!!armed && !active), active: !!active, problem};
 }
 
 chrome.alarms.onAlarm.addListener(alarm => {

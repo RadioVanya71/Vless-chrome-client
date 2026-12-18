@@ -66,13 +66,18 @@ test("connect, acknowledge, switch modes, disconnect and restore settings", asyn
   assert.equal(rtc.value,"disable_non_proxied_udp");
   events.poll();
   assert.equal(sent.at(-1).applied_port,10809);
+  await report(on); // answer the pending HTTP heartbeat
   await mode("selected");
-  assert.equal(proxy.value.rules.singleProxy.port,10810);
+  assert.equal(sent.at(-1).scope, "selected");
+  await report({...on,rules:[]});
+  assert.equal(proxy.value.mode, "pac_script");
+  events.poll();
+  assert.equal(sent.at(-1).applied_port,10810);
   await report({...on,use_proxy:false,released:true});
   assert.equal(proxy.value,proxy.prior);
   assert.equal(rtc.value,rtc.prior);
-  await report(on);
-  assert.equal(proxy.value.rules.singleProxy.port,10810);
+  await report({...on,rules:[]});
+  assert.equal(proxy.value.mode, "pac_script");
   await mode("off");
   await report(on);
   assert.equal(proxy.value,proxy.prior);
@@ -241,4 +246,38 @@ test("only a verified update shows a badge, confirmation leaves the proxy intact
   await report(on);
   assert.equal(action.badge,"");
   assert.equal(action.title,"Onyx VPN");
+});
+
+test("live selected policy sends only matching hosts through VPN and updates without reconnect",async()=>{
+  for (const kill of [true,false]) {
+    const {events,proxy,mode,report,sent}=fixture();
+    const route = () => vm.runInNewContext(proxy.value.pacScript.data+";FindProxyForURL");
+    await report(on);
+    await new Promise(resolve=>events.popup({command:"mode",kill},sender,resolve));
+    await mode("selected");
+    await report({...on,rules:[]});
+    assert.equal(route()("", "unlisted.test"),"DIRECT");
+    const rules=[
+      {domain:"public.example.test",matching:"Exact",action:"Direct",enabled:true},
+      {domain:"blocked.example.test",matching:"Exact",action:"Block",enabled:true},
+      {domain:"example.test",matching:"Domain",action:"Vpn",enabled:true},
+      {domain:"single.test",matching:"Exact",action:"Vpn",enabled:true},
+      {domain:"disabled.test",matching:"Domain",action:"Vpn",enabled:false}
+    ];
+    events.poll();
+    assert.equal(sent.at(-1).scope,"selected");
+    await report({...on,rules});
+    assert.equal(proxy.value.pacScript.mandatory,true);
+    const pac=route();
+    for(const host of ["example.test", "API.EXAMPLE.TEST.", "single.test"]) {
+      assert.equal(pac("",host),"PROXY 127.0.0.1:10810");
+    }
+    for(const host of ["public.example.test","evilexample.test","disabled.test","cdn.single.test"]) {
+      assert.equal(pac("",host),"DIRECT");
+    }
+    assert.equal(pac("", "blocked.example.test"),"HTTPS 127.0.0.1:1");
+    events.poll();
+    await report({...on,rules:[]});
+    assert.equal(route()("", "example.test"),"DIRECT");
+  }
 });

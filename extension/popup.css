@@ -145,7 +145,11 @@ nav [aria-current], #settings[aria-pressed=true] { color: var(--blue); backgroun
 .wide, select, textarea { width: 100% }
 .wide { margin-top: 16px }
 #notice { color: var(--blue) }
-#domain { margin: 4px 0 11px }
+#domain { background: var(--bg) }
+#includeRow { margin-top: 10px }
+#siteForm { padding: 12px }
+#siteForm .row { gap: 7px }
+#add { color: var(--mint); font-size: 12px }
 #domains .row { padding: 7px 0; border-bottom: 1px solid var(--line) }
 summary { color: var(--blue); margin: 18px 0 10px; cursor: pointer; font-size: 13px }
 textarea { resize: vertical; font: 12px/1.5 monospace }

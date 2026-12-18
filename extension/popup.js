@@ -20,7 +20,6 @@ let refreshing;
 let lastList;
 let lastSources;
 let sourceFilter;
-let domain;
 let rules = [];
 let error = "";
 
@@ -202,7 +201,8 @@ function render() {
   $("status").textContent = status;
   $("server").textContent = title;
   $("server").title = title;
-  $("scope").textContent = locked ? "Отключите его в клиенте" : scopes[browser.mode];
+  $("scope").textContent = locked ? "Отключите его в клиенте" :
+    browser.mode === "selected" && browser.emptySelection ? "Добавьте сайты во вкладке «Сайты»" : scopes[browser.mode];
   const action = enabled ? "Отключить" : servers.length ? "Подключить" : "Добавить сервер";
   $("power").disabled = locked || (!enabled && !ready && !!servers.length);
   $("power").title = action;
@@ -221,7 +221,12 @@ function render() {
   $("guard").hidden = !browser.blocked;
   $("kill").checked = browser.kill;
   $("autostart").checked = browser.autostart;
-  $("explain").textContent = notes[browser.mode];
+  const empty = browser.mode === "selected" && !rules.some(r => r.enabled && r.action === "Vpn");
+  $("explain").textContent = empty
+    ? "Для VPN пока ничего не выбрано. Добавьте сайт ниже. Остальные сайты открываются напрямую."
+    : notes[browser.mode];
+  $("includeRow").hidden = browser.mode === "except";
+  $("siteForm").hidden = browser.mode === "off";
   $("add").textContent = browser.mode === "except" ? "В исключения" : "Добавить в VPN";
   $("version").textContent = "Версия " + state.version + (state.background ? " · В фоне" : " · Окно открыто");
   $("show").hidden = !state.background;
@@ -374,17 +379,18 @@ function drawSources() {
 function showRules(reply) {
   rules = reply.rules;
   $("rules").value = JSON.stringify(rules, null, 2);
-  $("remove").disabled = !rules.some(r => r.matching === "Exact" && r.domain === domain);
   const actions = {Vpn: "VPN", Block: "Блокировка", Direct: "Напрямую"};
   $("domains").replaceChildren(...rules.map((r, i) => {
     const row = el("div", "row");
     const label = (r.matching === "Wildcard" ? "*." : "") + r.domain;
     const remove = button("×", () => replaceRules(rules.filter((_, n) => n !== i)));
     remove.setAttribute("aria-label", "Удалить " + label);
-    row.append(el("span", "cut grow", label), el("span", "sub", r.enabled ? actions[r.action] : "Отключено"), remove);
+    const name = el("span", "cut grow", label);
+    name.title = r.matching === "Domain" ? label + " и поддомены" : label;
+    row.append(name, el("span", "sub", r.enabled ? actions[r.action] : "Отключено"), remove);
     return row;
   }));
-  if (!rules.length) $("domains").append(el("p", "sub", "Откройте панель на нужном сайте, чтобы добавить правило."));
+  if (!rules.length) $("domains").append(el("p", "sub", "Список пока пуст."));
 }
 function replaceRules(next) {
   return act(async () => showRules(await request("replace_rules", {rules: next})));
@@ -424,12 +430,30 @@ $("import").onsubmit = event => {
 };
 $("refresh").onclick = () => send("refresh", {id: null});
 $("mode").onchange = () => send("mode", {mode: $("mode").value});
-$("add").onclick = () => {
-  if (browser.mode !== "except") return act(async () => showRules(await request("add_domain", {domain})));
-  replaceRules([{domain, action: "Direct", matching: "Exact", enabled: true},
-    ...rules.filter(r => r.domain !== domain || r.matching !== "Exact")]);
+$("siteForm").onsubmit = event => {
+  event.preventDefault();
+  const input = $("domain").value.trim();
+  let domain;
+  try {
+    const url = new URL(input.includes("://") ? input : "https://" + input);
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+        !url.hostname || url.hostname.includes("*")) throw new Error();
+    domain = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  } catch {
+    return showMessage("Введите домен или ссылку на сайт.");
+  }
+  const action = $("mode").value === "except" ? "Direct" : "Vpn";
+  const ip = domain.includes(":") || /^[0-9.]+$/.test(domain);
+  const matching = !ip && action === "Vpn" && $("include").checked ? "Domain" : "Exact";
+  act(async () => {
+    // Read the latest rules, including changes made in the desktop window.
+    const {rules: current} = await request("status");
+    const next = current.filter(r => r.domain !== domain || r.matching !== matching);
+    next.unshift({domain, action, matching, enabled: true});
+    showRules(await request("replace_rules", {rules: next}));
+    $("domain").value = "";
+  });
 };
-$("remove").onclick = () => act(async () => showRules(await request("remove_domain", {domain})));
 $("save").onclick = () => {
   try {
     const next = JSON.parse($("rules").value);
@@ -444,9 +468,7 @@ $("settings").disabled = true;
 document.querySelector("nav").inert = true;
 chrome.tabs.query({active: true, currentWindow: true}).then(([active]) => {
   if (!active?.url || !/^https?:\/\//.test(active.url)) return;
-  domain = new URL(active.url).hostname.replace(/^\[|\]$/g, "");
-  $("current").hidden = false;
-  $("domain").textContent = domain;
+  if (!$("domain").value) $("domain").value = new URL(active.url).hostname;
 });
 async function tick() {
   if (!pending && tab !== "offline") await load();

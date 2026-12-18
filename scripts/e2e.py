@@ -55,10 +55,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-        elif self.path == '/browser-check':
+        elif self.path in ('/browser-check', '/selected-check', '/direct-check', '/empty-check'):
             body = b'<html><body>vless-browser-route-verified</body></html>'
             self.send_response(200)
             self.send_header('Content-Type', 'text/html')
+            self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -111,7 +112,7 @@ def tls_peer_certificate(folder):
     extensions = folder/'peer-extensions.txt'
     extensions.write_text('basicConstraints=critical,CA:FALSE\n'
                           'extendedKeyUsage=serverAuth\n'
-                          'subjectAltName=DNS:localhost,IP:127.0.0.1,DNS:browser.vless.test\n', encoding='ascii')
+                          'subjectAltName=DNS:localhost,IP:127.0.0.1,DNS:browser.vless.test,DNS:direct.onyx.test\n', encoding='ascii')
     openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
             '-subj', '/CN=VLESS Vision test root', '-addext', 'basicConstraints=critical,CA:TRUE',
             '-addext', 'keyUsage=critical,keyCertSign,cRLSign', '-keyout', str(ca_key), '-out', str(ca))

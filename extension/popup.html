@@ -93,11 +93,14 @@
         <option value="off">Выключить прокси Chrome</option>
       </select>
       <p class="sub" id="explain"></p>
-      <div id="current" class="card" hidden>
-        <div class="sub">Текущий сайт</div>
-        <strong id="domain" class="cut"></strong>
-        <div class="row"><button id="add">Добавить в VPN</button><button id="remove">Убрать правило</button></div>
-      </div>
+      <form id="siteForm" class="card">
+        <label for="domain" class="sub">Домен или ссылка</label>
+        <div class="row">
+          <input class="grow" id="domain" placeholder="example.com" autocomplete="off" spellcheck="false" required>
+          <button type="submit" id="add">Добавить в VPN</button>
+        </div>
+        <label id="includeRow" class="row sub"><input id="include" type="checkbox" checked>Включая поддомены</label>
+      </form>
       <h3>Правила</h3>
       <div id="domains"></div>
       <details>

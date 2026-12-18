@@ -72,6 +72,12 @@ def routing(page, port):
         const proxy = await chrome.proxy.settings.get({incognito:false});
         const rtc = await chrome.privacy.network.webRTCIPHandlingPolicy.get({incognito:false});
         const ours = setting => setting.levelOfControl === "controlled_by_this_extension";
+        if (port === 10810) {
+            const pac = proxy.value.pacScript;
+            return ours(proxy) && ours(rtc) && rtc.value === "disable_non_proxied_udp"
+                && proxy.value.mode === "pac_script" && pac?.mandatory === true
+                && pac.data.includes("PROXY 127.0.0.1:10810") && pac.data.includes('return "DIRECT";');
+        }
         return port ? ours(proxy) && ours(rtc) && rtc.value === "disable_non_proxied_udp"
             && proxy.value.rules?.singleProxy?.port === port
             : !ours(proxy) && !ours(rtc);
@@ -237,6 +243,31 @@ def verify(context, page):
     page.select_option("#mode", "selected")
     routing(page, 10810)
     verify_ports(page, 10810)
+    # Only Chrome resolves direct.onyx.test. Only the VLESS peer resolves
+    # browser.vless.test. Distinct paths prevent cached responses masking errors.
+    direct = target.replace("browser.vless.test", "direct.onyx.test")
+    def check_marker(url):
+        site = context.new_page()
+        try:
+            site.goto(url, timeout=15000)
+            expect(site.locator("body")).to_contain_text("vless-browser-route-verified")
+        finally:
+            site.close()
+
+    expect(page.locator("#explain")).to_contain_text("ничего не выбрано")
+    check_marker(direct.replace("browser-check", "empty-check"))
+    page.fill("#domain", "https://vless.test/some/path")
+    page.click("#add")
+    expect(page.locator("#domains")).to_contain_text("vless.test")
+    page.wait_for_function("""async () => {
+        const proxy = await chrome.proxy.settings.get({incognito:false});
+        return proxy.value.pacScript?.data?.includes('["vless.test","Domain","Vpn"]');
+    }""")
+    check_marker(target.replace("browser-check", "selected-check"))
+    check_marker(direct.replace("browser-check", "direct-check"))
+    page.click("#domains button")
+    page.locator("#domains p").wait_for()
+    print("Selected mode verified using VPN-only and Chrome-only HTTPS hosts, including an empty list")
     page.select_option("#mode", "except")
     routing(page, 10811)
     verify_ports(page, 10811)
@@ -282,7 +313,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp, ExitStack(
             Path(temp) / "browser", channel="chromium", headless=True,
             env=dict(os.environ, LOCALAPPDATA=str(folder)),
             viewport=dict(width=392, height=562),
-            args=[f"--disable-extensions-except={ext}", f"--load-extension={ext}"],
+            args=[f"--disable-extensions-except={ext}", f"--load-extension={ext}",
+                  "--host-resolver-rules=MAP direct.onyx.test 127.0.0.1"],
             ignore_default_args=["--disable-extensions"])
         page = browser.new_page()
         errors = []
