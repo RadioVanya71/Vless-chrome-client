@@ -155,15 +155,16 @@ fn atlas(ctx: &egui::Context) -> egui::TextureHandle {
     texture
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Camera {
     center: Pos2,
     zoom: f32,
 }
 const WORLD: Camera = Camera {
-    center: pos2(0., 25.),
+    center: pos2(0., 47.),
     zoom: 1.,
 };
+const FOCUS: f32 = 7.5;
 fn delta(x: f32) -> f32 {
     (x + 180.).rem_euclid(360.) - 180.
 }
@@ -178,69 +179,132 @@ struct Flight {
     target: Option<Pos2>,
     since: f64,
 }
+
 impl Flight {
-    fn sample(self, time: f64) -> (Camera, bool) {
-        let t = ((time - self.since) / 1.15) as f32;
-        let end = self
-            .target
-            .map_or(WORLD, |center| Camera { center, zoom: 8. });
-        if t >= 1. {
-            return (end, true);
+    // Interpolate position and inverse magnification along one arc in the
+    // hyperbolic half-plane. Nearby exits barely zoom out, distant ones pan
+    // most quickly at the widest view. A vertical path is a pure log zoom.
+    fn sample(self, time: f64) -> (Camera, f32) {
+        let end = self.target.map_or(WORLD, |center| Camera {
+            center,
+            zoom: FOCUS,
+        });
+        let offset = vec2(
+            delta(end.center.x - self.start.center.x),
+            end.center.y - self.start.center.y,
+        );
+        let (a, b) = (self.start.zoom, end.zoom);
+        let distance = offset.length() / 158.;
+        let arc =
+            (1. + 0.5 * a * b * (distance * distance + (a.recip() - b.recip()).powi(2))).acosh();
+        let duration = (0.32 + arc * 0.17).min(1.02);
+        let elapsed = (time - self.since) as f32;
+        if elapsed >= duration || arc < 0.0001 {
+            return (end, ease((elapsed - duration) / 0.16));
         }
-        let dx = delta(end.center.x - self.start.center.x);
-        let dy = end.center.y - self.start.center.y;
-        let moving = self.start.zoom > 1. && end.zoom > 1.;
-        let mid = (8. / (1. + dx.hypot(dy) / 24.)).clamp(1., self.start.zoom);
-        let zoom = if moving {
-            self.start.zoom
-                + (mid - self.start.zoom) * ease(t * 2.7)
-                + (end.zoom - mid) * ease((t - 0.58) / 0.42)
-        } else {
-            self.start.zoom + (end.zoom - self.start.zoom) * ease(t)
-        };
-        let pan = if moving {
-            ease((t - 0.12) / 0.72)
-        } else {
-            ease(t)
-        };
-        (
-            Camera {
-                center: self.start.center + vec2(dx, dy) * pan,
-                zoom,
-            },
-            false,
-        )
+        if elapsed <= 0. {
+            return (self.start, 0.);
+        }
+        let t = ease(elapsed / duration);
+        let from = a * ((1. - t) * arc).sinh();
+        let to = b * (t * arc).sinh();
+        let zoom = ((from + to) / arc.sinh()).clamp(1., FOCUS);
+        let center = self.start.center + offset * (to / (from + to));
+        (Camera { center, zoom }, 0.)
     }
 }
 
-fn camera(ctx: &egui::Context, target: Option<Pos2>) -> (Camera, bool) {
+fn camera(ctx: &egui::Context, target: Option<Pos2>, switching: bool) -> (Camera, f32) {
     let now = ctx.input(|i| i.time);
     let key = egui::Id::new("world-camera");
-    let (camera, done) = ctx.data_mut(|d| {
+    let (camera, reveal) = ctx.data_mut(|d| {
         let f = d.get_temp_mut_or_insert_with(key, || Flight {
             start: WORLD,
             target: None,
             since: now - 2.,
         });
         if target != f.target {
+            // A short gap between verified exits must not trigger a return
+            // to the world view. Clear the old marker immediately either way.
             *f = Flight {
                 start: f.sample(now).0,
                 target,
-                since: now,
+                since: now
+                    + if switching && target.is_none() {
+                        0.32
+                    } else {
+                        0.
+                    },
             };
         }
         f.sample(now)
     });
-    if !done {
+    if reveal < 1. {
         ctx.request_repaint();
     }
-    (camera, done)
+    (camera, reveal)
 }
 
-fn pin(p: &egui::Painter, at: Pos2, label: &str, small: bool) {
+// The atlas is exactly 2:1. One scale for both axes at every zoom, including
+// the overview and resizes. Additional screen space is ocean, never stretched land.
+struct Projection {
+    origin: Pos2,
+    camera: Camera,
+    scale: f32,
+}
+impl Projection {
+    fn new(rect: Rect, camera: Camera) -> Self {
+        Self {
+            origin: pos2(
+                rect.center().x,
+                rect.top() + (rect.height() * 0.21).max(28.),
+            ),
+            camera,
+            scale: (rect.width() / 360.).min(rect.height() / 174.) * camera.zoom,
+        }
+    }
+
+    fn project(&self, point: Pos2) -> Pos2 {
+        self.origin
+            + vec2(
+                delta(point.x - self.camera.center.x),
+                self.camera.center.y - point.y,
+            ) * self.scale
+    }
+
+    fn draw(&self, p: &egui::Painter, texture: egui::TextureId) {
+        // Fade the far meridian into the ocean, avoiding a hard seam on wide
+        // windows. Repeat longitude only. Latitude always stops at the poles.
+        let mut mesh = egui::Mesh::with_texture(texture);
+        let u = (self.camera.center.x + 180.) / 360.;
+        for (x, color) in [
+            (-180., Color32::TRANSPARENT),
+            (-156., Color32::WHITE),
+            (156., Color32::WHITE),
+            (180., Color32::TRANSPARENT),
+        ] {
+            for (lat, v) in [(90., 0.), (-90., 1.)] {
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: self.origin + vec2(x, self.camera.center.y - lat) * self.scale,
+                    uv: pos2(u + x / 360., v),
+                    color,
+                });
+            }
+        }
+        for i in [0, 2, 4] {
+            mesh.add_triangle(i, i + 1, i + 2);
+            mesh.add_triangle(i + 1, i + 2, i + 3);
+        }
+        p.add(mesh);
+    }
+}
+
+fn pin(p: &egui::Painter, at: Pos2, label: &str, small: bool, reveal: f32) {
+    let mut p = p.clone();
+    p.set_opacity(reveal);
     let green = Color32::from_rgb(50, 243, 176);
-    let r = if small { 4. } else { 7. };
-    for k in [4.5, 2.7, 1.6] {
+    let r = (if small { 4.5 } else { 6.5 }) * (0.72 + 0.28 * reveal);
+    for k in [3.8, 2.5, 1.6] {
         p.circle(
             at,
             r * k,
@@ -249,7 +313,7 @@ fn pin(p: &egui::Painter, at: Pos2, label: &str, small: bool) {
         );
     }
     p.circle(at, r, green, Stroke::new(1.6_f32, Color32::WHITE));
-    let center = at - vec2(0., if small { 17. } else { 34. });
+    let center = at - vec2(0., if small { 17. } else { 29. });
     let mut name = label
         .chars()
         .take(if small { 20 } else { 30 })
@@ -280,51 +344,13 @@ pub(super) fn paint(ui: &egui::Ui, rect: Rect, s: &State, confirmed: bool) {
         .current
         .filter(|_| enabled && confirmed)
         .and_then(|id| s.quality.get(&id)?.map_exit.as_ref());
-    let (cam, done) = camera(ui.ctx(), exit.and_then(position));
-    let small = rect.height() < 245.;
-    let anchor = pos2(
-        rect.center().x,
-        rect.top()
-            + if small {
-                rect.height() * 0.22
-            } else {
-                rect.height() * 0.28
-            },
-    );
-    let width = egui::lerp(
-        rect.width().min(rect.height() * 2.75)..=rect.width(),
-        ease((cam.zoom - 1.) / 2.),
-    );
-    let scale_x = width * cam.zoom / 360.;
-    let scale_y = egui::lerp(rect.height() * 0.80 / 180. ..=scale_x, (cam.zoom - 1.) / 7.);
-    let project = |point: Pos2| {
-        anchor
-            + vec2(
-                delta(point.x - cam.center.x) * scale_x,
-                (cam.center.y - point.y) * scale_y,
-            )
-    };
-    // Wrap at the antimeridian, but never repeat past either pole.
-    let mut area = rect;
-    area.min.x = area.min.x.max(anchor.x - scale_x * 180.);
-    area.max.x = area.max.x.min(anchor.x + scale_x * 180.);
-    area.min.y = area.min.y.max(anchor.y + (cam.center.y - 90.) * scale_y);
-    area.max.y = area.max.y.min(anchor.y + (cam.center.y + 90.) * scale_y);
-    let uv = |pt: Pos2| {
-        pos2(
-            (cam.center.x + 180. + (pt.x - anchor.x) / scale_x) / 360.,
-            (90. - cam.center.y + (pt.y - anchor.y) / scale_y) / 180.,
-        )
-    };
+    let target = exit.and_then(position);
+    let (cam, reveal) = camera(ui.ctx(), target, s.desired && enabled);
+    let map = Projection::new(rect, cam);
     p.rect_filled(rect, 0., Color32::from_rgb(5, 15, 30));
-    p.image(
-        atlas(ui.ctx()).id(),
-        area,
-        Rect::from_min_max(uv(area.min), uv(area.max)),
-        Color32::WHITE,
-    );
+    map.draw(&p, atlas(ui.ctx()).id());
     let mut mesh = egui::Mesh::default();
-    let fade = egui::lerp(0.74..=1., ease((cam.zoom - 1.) / 2.));
+    let fade = egui::lerp(0.74..=1., ease((cam.zoom - 1.) / (FOCUS - 1.)));
     for (dy, alpha) in [(0., 0), (0.31, 15), (0.62, 160), (fade, 255), (1., 255)] {
         for x in [rect.left(), rect.right()] {
             mesh.colored_vertex(
@@ -338,9 +364,20 @@ pub(super) fn paint(ui: &egui::Ui, rect: Rect, s: &State, confirmed: bool) {
         mesh.add_triangle(i + 1, i + 2, i + 3);
     }
     p.add(mesh);
-    if let Some(loc) = exit.filter(|loc| done && position(loc).is_some()) {
-        pin(&p, anchor, &caption(loc, s.config.settings.language), small);
+    if reveal <= 0. {
+        return;
+    }
+    if let (Some(loc), Some(pt)) = (exit, target) {
+        pin(
+            &p,
+            map.project(pt),
+            &caption(loc, s.config.settings.language),
+            rect.height() < 245.,
+            reveal,
+        );
     } else if enabled && !s.desired {
+        let mut p = p.clone();
+        p.set_opacity(reveal);
         for server in s.config.visible_servers() {
             let measured = s
                 .quality
@@ -348,7 +385,7 @@ pub(super) fn paint(ui: &egui::Ui, rect: Rect, s: &State, confirmed: bool) {
                 .and_then(|q| q.map_exit.as_ref().or(q.location.as_ref()))
                 .and_then(position);
             if let Some(pt) = measured.or_else(|| hint(server)) {
-                p.circle(project(pt), 3., MUTED, Stroke::new(1_f32, BG));
+                p.circle(map.project(pt), 3., MUTED, Stroke::new(1_f32, BG));
             }
         }
     }
@@ -412,15 +449,15 @@ mod tests {
         let f = Flight {
             start: Camera {
                 center: country("NL").unwrap().point,
-                zoom: 8.,
+                zoom: FOCUS,
             },
             target: Some(jp),
             since: 0.,
         };
-        let (mid, done) = f.sample(0.57);
-        assert!(!done && mid.zoom < 3. && mid.center.x > 10. && mid.center.x < 130.);
-        let (end, done) = f.sample(1.2);
-        assert!(done && end.center == jp && end.zoom == 8.);
+        let (mid, reveal) = f.sample(0.47);
+        assert!(reveal == 0. && mid.zoom < 3. && mid.center.x > 10. && mid.center.x < 130.);
+        let (end, reveal) = f.sample(1.2);
+        assert!(reveal == 1. && end.center == jp && end.zoom == FOCUS);
         let reset = Flight {
             start: mid,
             target: None,
@@ -429,5 +466,58 @@ mod tests {
         assert_eq!(reset.sample(0.57).0.center, mid.center);
         assert_eq!(reset.sample(2.).0.center, WORLD.center);
         assert_eq!(delta(-179. - 179.), 2.);
+    }
+    #[test]
+    fn projection_keeps_the_same_scale_on_both_axes_throughout_each_flight() {
+        let nl = country("NL").unwrap().point;
+        let jp = country("JP").unwrap().point;
+        let mut start = WORLD;
+        for target in [Some(nl), Some(jp), Some(pos2(-178., -15.)), None] {
+            let path = Flight {
+                start,
+                target,
+                since: 0.,
+            };
+            for frame in 0..=72 {
+                let (camera, _) = path.sample(f64::from(frame) / 60.);
+                assert!((1. ..=FOCUS).contains(&camera.zoom));
+                for size in [vec2(480., 128.), vec2(960., 295.), vec2(1920., 390.)] {
+                    let projection = Projection::new(Rect::from_min_size(Pos2::ZERO, size), camera);
+                    let center = projection.project(camera.center);
+                    let east = projection.project(camera.center + vec2(10., 0.));
+                    let north = projection.project(camera.center + vec2(0., 10.));
+                    assert!((east.distance(center) - north.distance(center)).abs() < 0.001);
+                    assert!(center.distance(projection.origin) < 0.001);
+                }
+            }
+            start = path.sample(1.2).0;
+        }
+    }
+
+    #[test]
+    fn close_exits_stay_zoomed_in_and_cross_the_date_line_by_the_short_route() {
+        let start = Camera {
+            center: pos2(179., 52.),
+            zoom: FOCUS,
+        };
+        let flight = Flight {
+            start,
+            target: Some(pos2(-179., 52.)),
+            since: 1.,
+        };
+        assert_eq!(flight.sample(0.9).0, start);
+        for frame in 0..=72 {
+            let (cam, _) = flight.sample(1. + f64::from(frame) / 60.);
+            assert!(cam.zoom > FOCUS * 0.98);
+            assert!(cam.center.x.abs() >= 179.);
+        }
+        let midway = flight.sample(1.16).0;
+        let interrupted = Flight {
+            start: midway,
+            target: None,
+            since: 1.16,
+        };
+        assert_eq!(interrupted.sample(1.16).0, midway);
+        assert_eq!(interrupted.sample(2.5).0, WORLD);
     }
 }

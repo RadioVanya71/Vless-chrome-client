@@ -43,7 +43,7 @@ fn mode_switch(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>, compac
         });
 }
 
-fn power(ui: &mut egui::Ui, rect: egui::Rect, s: &State, cmds: &mut Vec<Command>, compact: bool) {
+fn power(ui: &mut egui::Ui, rect: egui::Rect, s: &State, cmds: &mut Vec<Command>, confirmed: bool) {
     use egui::{vec2, Stroke};
     let label = tr(
         ui.ctx(),
@@ -54,9 +54,22 @@ fn power(ui: &mut egui::Ui, rect: egui::Rect, s: &State, cmds: &mut Vec<Command>
         },
     );
     let enabled = s.desired || (s.proxy_ready && s.config.can_connect());
+    let id = ui.id().with("power");
+    // Hit-test once on press against the circle the user actually saw.
+    // A scroll/resize between press and release must not swallow a click.
+    let hit = id.with("inside");
+    if ui.input(|i| i.pointer.primary_pressed()) {
+        let visible = ui.ctx().read_response(id).map_or(rect, |r| r.rect);
+        let inside = ui.input(|i| {
+            i.pointer
+                .interact_pos()
+                .is_some_and(|p| p.distance(visible.center()) <= visible.width() / 2.)
+        });
+        ui.ctx().data_mut(|d| d.insert_temp(hit, inside));
+    }
     let response = ui.interact(
         rect,
-        ui.id().with("power"),
+        id,
         if enabled {
             egui::Sense::click()
         } else {
@@ -64,44 +77,79 @@ fn power(ui: &mut egui::Ui, rect: egui::Rect, s: &State, cmds: &mut Vec<Command>
         },
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
-    let p = ui.painter();
-    let fill = if !enabled {
-        MUTED
-    } else if response.is_pointer_button_down_on() {
-        ACCENT
-    } else if response.hovered() || response.has_focus() {
-        Color32::from_rgb(204, 231, 255)
-    } else {
-        Color32::from_rgb(248, 250, 255)
-    };
-    p.rect_filled(rect, 30., fill);
-    let text = p.layout_no_wrap(
-        label.into(),
-        egui::FontId::proportional(if compact { 18. } else { 22. }),
-        BG,
+    let center = rect.center();
+    let radius = rect.width() * 0.5;
+    let inside = |point: egui::Pos2| point.distance(center) <= radius;
+    let hovered = enabled && response.hover_pos().is_some_and(inside);
+    let ctx = ui.ctx();
+    let over = ctx.animate_bool_with_time(id.with("hover"), hovered || response.has_focus(), 0.14);
+    let down = ctx.animate_bool_with_time(
+        id.with("press"),
+        hovered && response.is_pointer_button_down_on(),
+        0.07,
     );
-    let r = if compact { 7. } else { 9. };
-    let center = rect.center() - vec2(text.size().x / 2. + 6., 0.);
-    let stroke = Stroke::new(2.6_f32, BG);
+    let online = ctx.animate_bool_with_time(id.with("online"), confirmed, 0.25);
+    let p = ui.painter();
+    let r = radius * (1. + 0.022 * over - 0.055 * down);
+    let accent = if enabled {
+        Color32::from_rgb(77, 161, 255).lerp_to_gamma(Color32::from_rgb(48, 237, 182), online)
+    } else {
+        MUTED
+    };
+    let face = if enabled {
+        Color32::from_rgb(241, 248, 255)
+            .lerp_to_gamma(Color32::from_rgb(202, 255, 237), online)
+            .lerp_to_gamma(Color32::WHITE, 0.30 * over)
+            .lerp_to_gamma(accent, 0.22 * down)
+    } else {
+        Color32::from_rgb(139, 156, 178)
+    };
+    // Fixed hit area. Only the painted surface responds to hover and pressure.
+    for i in (0..12).rev() {
+        let t = i as f32 / 12.;
+        p.circle_filled(
+            center,
+            r * (1.04 + 0.38 * t),
+            accent.gamma_multiply((1. - t) * (0.036 + 0.025 * over)),
+        );
+    }
+    p.circle_stroke(
+        center,
+        r * 1.12,
+        Stroke::new(1.2_f32, accent.gamma_multiply(0.55 + 0.4 * over)),
+    );
+    p.circle(center, r, face, Stroke::new(1.6_f32, accent));
+    let ink = Color32::from_rgb(13, 40, 81).lerp_to_gamma(Color32::from_rgb(3, 68, 60), online);
+    let icon = center - vec2(0., r * 0.17);
+    let arc_radius = r * 0.294;
+    let stroke = Stroke::new((r * 0.074).max(2.5), ink);
+    let point = |i: f32| {
+        let angle = 0.68 + i * (std::f32::consts::TAU - 1.36);
+        icon + vec2(angle.sin(), -angle.cos()) * arc_radius
+    };
     p.add(egui::Shape::line(
-        (0..=32)
-            .map(|i| {
-                let angle = 0.66 + i as f32 * (std::f32::consts::TAU - 1.32) / 32.;
-                center + vec2(angle.sin(), -angle.cos()) * r
-            })
-            .collect(),
+        (0..=48).map(|i| point(i as f32 / 48.)).collect(),
         stroke,
     ));
-    p.line_segment([center - vec2(0., r + 2.), center], stroke);
-    p.galley(
-        rect.center() - text.size() / 2. + vec2(r + 6., 0.),
-        text,
-        BG,
+    let bar = icon - vec2(0., arc_radius * 1.22);
+    p.line_segment([bar, icon], stroke);
+    for cap in [bar, icon, point(0.), point(1.)] {
+        p.circle_filled(cap, stroke.width / 2., ink);
+    }
+    p.text(
+        center + vec2(0., radius * 0.43),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional((radius * 0.267).clamp(10.5, 16.)),
+        ink,
     );
+    if hovered {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if enabled
-        && response
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
+        && response.clicked()
+        && (!response.clicked_by(egui::PointerButton::Primary)
+            || ctx.data(|d| d.get_temp::<bool>(hit).unwrap_or_default()))
     {
         cmds.push(if s.desired {
             Command::Disconnect
@@ -109,6 +157,24 @@ fn power(ui: &mut egui::Ui, rect: egui::Rect, s: &State, cmds: &mut Vec<Command>
             connect_command(&s.config.settings)
         });
     }
+}
+
+fn power_rect(rect: egui::Rect) -> egui::Rect {
+    let h = rect.height();
+    let compact = h < 225.;
+    let top = (h * 0.21).max(28.) + if h < 245. { 19. } else { 34. };
+    let bottom = if compact {
+        8.
+    } else if h < 245. {
+        57.
+    } else {
+        (h * 0.23).clamp(65., 74.)
+    };
+    let diameter = (h - top - bottom).min(if compact { 118. } else { 150. });
+    egui::Rect::from_center_size(
+        rect.center() + egui::vec2(0., (top - bottom) / 2.),
+        egui::Vec2::splat(diameter),
+    )
 }
 
 fn hero(
@@ -167,40 +233,53 @@ fn hero(
     } else {
         name.to_owned()
     };
-    let button = Rect::from_center_size(
-        rect.center_bottom() - vec2(0., if small { (height * 0.23).min(42.) } else { 59. }),
-        if small {
-            vec2(198., 39.)
-        } else {
-            vec2(240., 52.)
-        },
-    );
-    let line = |label: &str, y: f32, size: f32, ink: Color32| {
+    let button = power_rect(rect);
+    let middle = rect.center().x;
+    let compact = height < 225.;
+    let narrow = rect.width() < 620.;
+    let side_width = (rect.width() - button.width()) / 2. - 36.;
+    let line = |label: &str, x: f32, y: f32, size: f32, width: f32, ink: Color32| {
         let mut job = egui::text::LayoutJob::simple_singleline(
             label.to_owned(),
             FontId::proportional(size),
             ink,
         );
-        job.wrap.max_width = rect.width() - 28.;
+        job.wrap.max_width = width;
         job.wrap.max_rows = 1;
         let galley = ui.painter().layout_job(job);
-        let area = Rect::from_center_size(egui::pos2(rect.center().x, y), galley.size());
+        let area = Rect::from_center_size(egui::pos2(x, y), galley.size());
         ui.painter().galley(area.min, galley, ink);
         area
     };
     let status = tr(ui.ctx(), status);
-    let title = line(
-        status,
-        button.top() - if small { 31. } else { 49. },
-        if small { 17. } else { 24. },
-        color,
-    );
+    let x = if compact {
+        (rect.left() + button.left()) * 0.5
+    } else {
+        middle
+    };
+    let width = if compact {
+        side_width
+    } else {
+        rect.width() - 30.
+    };
+    let y = if compact {
+        button.center().y - 10.
+    } else {
+        rect.bottom() - if small { 33. } else { 40. }
+    };
+    let title = line(status, x, y, if small { 16. } else { 21. }, width, color);
     ui.interact(title, ui.id().with("status"), egui::Sense::hover())
         .on_hover_text(status);
     let subtitle = line(
         &detail,
-        button.top() - if small { 13. } else { 20. },
-        if small { 13. } else { 16. },
+        x,
+        y + if small { 21. } else { 25. },
+        if small { 13. } else { 15. },
+        if compact {
+            side_width
+        } else {
+            (rect.width() - if narrow { 242. } else { 375. }).max(140.)
+        },
         Color32::from_rgb(210, 223, 243),
     );
     ui.interact(subtitle, ui.id().with("selection"), egui::Sense::hover())
@@ -210,52 +289,57 @@ fn hero(
             name
         });
     let launch = connected && !s.config.settings.main_chrome;
-    if !small || launch {
-        let target = if s.config.settings.main_chrome {
-            tr(ui.ctx(), "Основной Chrome").to_owned()
-        } else if launch {
-            format!(
-                "{} {}",
-                tr(ui.ctx(), "Открыть"),
-                s.config.settings.browser.label()
+    let target = if s.config.settings.main_chrome {
+        tr(ui.ctx(), "Основной Chrome").to_owned()
+    } else if narrow && launch {
+        tr(ui.ctx(), "Открыть").to_owned()
+    } else if narrow {
+        s.config.settings.browser.label().to_owned()
+    } else if launch {
+        format!(
+            "{} {}",
+            tr(ui.ctx(), "Открыть"),
+            s.config.settings.browser.label()
+        )
+    } else {
+        format!(
+            "{} · {}",
+            s.config.settings.browser.label(),
+            tr(ui.ctx(), "отдельно")
+        )
+    };
+    let area = if compact {
+        line(
+            &target,
+            (button.right() + rect.right()) / 2.,
+            button.center().y,
+            13.,
+            side_width,
+            if launch { ACCENT } else { MUTED },
+        )
+    } else {
+        ui.painter().text(
+            rect.right_bottom() - vec2(16., 10.),
+            egui::Align2::RIGHT_BOTTOM,
+            &target,
+            FontId::proportional(13.),
+            if launch { ACCENT } else { MUTED },
+        )
+    };
+    if launch
+        && ui
+            .interact(
+                area.expand(3.),
+                ui.id().with("open-browser"),
+                egui::Sense::click(),
             )
-        } else {
-            format!(
-                "{} · {}",
-                s.config.settings.browser.label(),
-                tr(ui.ctx(), "отдельно")
-            )
-        };
-        let area = if small {
-            ui.painter().text(
-                rect.right_bottom() + vec2(-9., -14.),
-                egui::Align2::RIGHT_BOTTOM,
-                tr(ui.ctx(), "Открыть"),
-                FontId::proportional(12.),
-                ACCENT,
-            )
-        } else {
-            line(
-                &target,
-                rect.bottom() - 17.,
-                14.,
-                if launch { ACCENT } else { MUTED },
-            )
-        };
-        if launch
-            && ui
-                .interact(
-                    area.expand(3.),
-                    ui.id().with("open-browser"),
-                    egui::Sense::click(),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-        {
-            cmds.push(Command::Chrome);
-        }
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(target)
+            .clicked()
+    {
+        cmds.push(Command::Chrome);
     }
-    power(ui, button, s, cmds, small);
+    power(ui, button, s, cmds, confirmed);
 }
 
 pub(super) fn refresh_button(
@@ -430,4 +514,59 @@ pub(super) fn show(ui: &mut egui::Ui, s: &mut State, cmds: &mut Vec<Command>) ->
         }
     }
     next
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{pos2, vec2, Pos2, Rect};
+
+    #[test]
+    fn round_control_keeps_its_press_target_when_the_panel_scrolls() {
+        let ctx = egui::Context::default();
+        let state = State {
+            desired: true,
+            ..State::new(model::Config::default())
+        };
+        let rect = power_rect(Rect::from_min_size(Pos2::ZERO, vec2(960., 295.)));
+        assert!((rect.width() - rect.height()).abs() < 0.001);
+        assert_eq!(rect.center().x, 480.);
+        assert!(rect.width() > 120.);
+        let shifted = rect.translate(vec2(0., -50.));
+        let frame = |area: Rect, click: Option<(Pos2, bool)>| {
+            let mut cmds = Vec::new();
+            let events = click.map_or_else(Vec::new, |(pos, pressed)| {
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]
+            });
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| power(ui, area, &state, &mut cmds, false));
+                },
+            );
+            cmds
+        };
+        frame(rect, None);
+        let corner = rect.min + vec2(3., 3.);
+        frame(rect, Some((corner, true)));
+        assert!(frame(rect, Some((corner, false))).is_empty());
+        let near_bottom = pos2(rect.center().x, rect.bottom() - 12.);
+        frame(rect, Some((near_bottom, true)));
+        assert!(matches!(
+            frame(shifted, Some((near_bottom, false))).as_slice(),
+            [Command::Disconnect]
+        ));
+    }
 }
