@@ -1,6 +1,8 @@
 :root {
-  color-scheme: dark;
-  background: var(--bg);
+  color-scheme: only dark;
+  background-color: var(--bg);
+  width: 392px;
+  height: 560px;
   --bg: #0e131e;
   --tile: #182130;
   --line: #273244;
@@ -11,12 +13,17 @@
 }
 * { box-sizing: border-box }
 [hidden] { display: none !important }
-body {
-  color-scheme: dark;
+html, body {
   margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
   overflow: hidden;
-  width: 392px;
-  height: 562px;
+  background-color: #0e131e;
+}
+body {
+  width: 100%;
+  height: 100%;
   display: flex;
   flex-direction: column;
   background: linear-gradient(155deg, #162238, transparent 34%), var(--bg);
@@ -155,6 +162,9 @@ summary { color: var(--blue); margin: 18px 0 10px; cursor: pointer; font-size: 1
 textarea { resize: vertical; font: 12px/1.5 monospace }
 #message { margin: 0 16px 9px; font-size: 13px; border-radius: 10px; padding: 9px 12px; background: #332735; color: #ffc0ba; overflow-wrap: anywhere }
 #offline p { margin-bottom: 20px }
+#reloadHint { margin: 0 14px 8px; padding: 8px 11px; background: #19304a; color: #cee3ff; font-size: 13px; border-radius: 10px }
+#map { font-size: 12px; padding: 2px 0; color: var(--mint); background: transparent; border: 0 }
+#map:hover { text-decoration: underline }
 
 #guard { display: flex; align-items: center; gap: 5px; background: #31291e; color: #ffcf8d; padding: 10px 12px; margin: 0 16px 9px; font-size: 13px; border-radius: 12px }
 #guard .sub { font-size: 12px; color: #d3bda5 }

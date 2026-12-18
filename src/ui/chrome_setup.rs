@@ -4,6 +4,26 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) fn reload_notice(ui: &mut egui::Ui, state: &mut State) {
+    let text = if state.desired {
+        "После отключения VPN перезагрузите расширение Onyx VPN в Chrome."
+    } else {
+        "Перезагрузите расширение Onyx VPN в режиме разработчика Chrome."
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.colored_label(tone(ui.ctx(), WARN), tr(ui.ctx(), text));
+        let button = egui::Button::new(tr(ui.ctx(), "Открыть расширения"));
+        let open = ui.add_enabled(!state.desired, button).clicked();
+        if open && crate::chrome::open_extensions().is_err() {
+            ui.ctx().copy_text("chrome://extensions/".into());
+            state.event("Откройте chrome://extensions/ в Chrome");
+        }
+        if ui.link(tr(ui.ctx(), "Скрыть")).clicked() {
+            state.reload_extension = false;
+        }
+    });
+}
+
 #[derive(Default)]
 pub(super) enum Setup {
     #[default]

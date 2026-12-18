@@ -1,5 +1,8 @@
 pub(super) fn english(text: &str) -> &str {
     match text {
+        "После отключения VPN перезагрузите расширение Onyx VPN в Chrome." => "After disconnecting the VPN, reload the Onyx VPN extension in Chrome.",
+        "Перезагрузите расширение Onyx VPN в режиме разработчика Chrome." => "Enable Developer mode and click Reload on the Onyx VPN card.",
+        "Открыть расширения" => "Open extensions",
         "Ошибка" => "Error",
         "Проверяем…" => "Checking…",
         "Показывать выход VPN на карте" => "Show VPN exit on the map",

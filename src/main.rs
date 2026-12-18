@@ -33,8 +33,11 @@ fn start(background: bool) -> anyhow::Result<()> {
     if start_id.is_some() {
         updates::restarted(&mut initial, rollback);
     }
-    if !background && vless_chrome_client::chrome::refresh_main(&dir).is_err() {
-        initial.event("Откройте настройки и повторите настройку Chrome");
+    if !background {
+        match vless_chrome_client::chrome::refresh_main(&dir) {
+            Ok(changed) => initial.reload_extension = changed,
+            Err(_) => initial.event("Откройте настройки и повторите настройку Chrome"),
+        }
     }
     let state = Arc::new(Mutex::new(initial));
     let rt = tokio::runtime::Builder::new_multi_thread()

@@ -261,15 +261,26 @@ fn client_root() -> Result<PathBuf> {
 
 // A portable update may move the host. Refresh only a previously registered
 // manifest and never recreate a registration removed by the user.
-pub fn refresh_main(dir: &Path) -> Result<()> {
+pub fn refresh_main(dir: &Path) -> Result<bool> {
     if bridge_path(dir).is_file() {
         write_bridge(&client_root()?, dir)?;
         if crate::native::store_id().is_none()
             && dir.join("chrome-extension/manifest.json").is_file()
         {
+            let manifest = dir.join("chrome-extension/manifest.json");
+            let bundled = include_bytes!("../extension/manifest.json");
+            let changed = std::fs::read(manifest)?.as_slice() != bundled;
             prepare_extension(dir)?;
+            return Ok(changed);
         }
     }
+    Ok(false)
+}
+
+pub(crate) fn open_extensions() -> Result<()> {
+    let chrome =
+        discover(&Settings::default()).ok_or_else(|| anyhow::anyhow!("Google Chrome не найден"))?;
+    let _browser = Command::new(chrome).arg(install_page(None)).spawn()?;
     Ok(())
 }
 

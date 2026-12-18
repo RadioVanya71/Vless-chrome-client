@@ -16,6 +16,8 @@ pub(super) struct Dashboard {
     desired: bool,
     main: bool,
     background: bool,
+    map_enabled: bool,
+    exit_country: Option<String>,
     ready: bool,
     connected: bool,
     current: Option<Uuid>,
@@ -131,6 +133,13 @@ fn snapshot(s: &State, ready: bool) -> Dashboard {
         desired: s.desired,
         main: s.config.settings.main_chrome,
         background: s.background,
+        map_enabled: s.config.settings.map_location,
+        exit_country: s
+            .current
+            .filter(|_| s.desired && s.config.settings.map_location)
+            .filter(|_| s.config.settings.main_chrome && s.extension_status() == Some(true))
+            .and_then(|id| s.quality.get(&id)?.map_exit.as_ref())
+            .map(|loc| loc.country.clone()),
         ready: s.proxy_ready && ready,
         connected: s.desired
             && s.current
@@ -198,9 +207,7 @@ pub(crate) fn dispatch(
             None
         }
         Request::ShowClient {} => {
-            if !s.background {
-                return reject("Окно клиента уже открыто.");
-            }
+            s.panel_map = s.desired && s.config.settings.map_location;
             s.show_window = true;
             None
         }
@@ -276,6 +283,7 @@ pub(crate) fn dispatch(
             }
             save = !s.config.settings.main_chrome;
             s.config.settings.main_chrome = true;
+            s.panel_map = s.config.settings.map_location;
             Some(Command::Connect)
         }
         Request::Disconnect {} => Some(Command::Disconnect),
@@ -504,6 +512,7 @@ mod tests {
         assert!(s.config.servers[0].auto && !s.config.servers[1].auto);
         let (reply, changed, action) = dispatch(&mut s, Request::Connect {}, true);
         assert!(reply.error.is_none() && changed && s.config.settings.main_chrome);
+        assert!(s.panel_map && !s.show_window);
         assert!(matches!(action, Some(Command::Connect)));
         s.desired = true;
         assert!(dispatch(
@@ -586,6 +595,7 @@ mod tests {
             &mut s,
             Request::Sync {
                 applied_port: None,
+                extension_version: None,
                 scope: Default::default(),
             },
             true,

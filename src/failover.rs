@@ -498,6 +498,7 @@ pub(crate) async fn run_with_browser(
                 considering_since = None;
                 s.auto_blocked = false;
                 s.released = true;
+                s.panel_map = false;
                 s.last_switch = None;
                 s.current = None;
                 s.core = None;
@@ -1307,26 +1308,35 @@ pub(crate) async fn run_with_browser(
                 }
             }
         }
-        // Non-geographic modes locate just the live route, after browser verification.
-        // Never hold up the browser, retry failed lookups on every tick, or feed
-        // display data back into selection. A route change cancels stale work.
+        // A map measurement belongs only to the route that started it.
+        // Recover from a transient failure even if auto selection already tried.
         if map_generation != Some(current_generation) || !cfg.settings.map_location {
             abort(&mut map_probe);
             map_generation = None;
         }
-        if let Some((server, core)) = active.as_ref().filter(|_| {
-            desired
-                && browser_check.is_none()
-                && cfg.settings.map_location
-                && !geography::enabled(&cfg)
-        }) {
+        let locate = desired && browser_check.is_none() && cfg.settings.map_location;
+        if let Some((server, core)) = active.as_ref().filter(|_| locate) {
             if map_generation.is_none() {
-                let ep = core.endpoint.clone();
-                let settings = cfg.settings.clone();
                 map_generation = Some(current_generation);
-                map_probe = Some(tokio::spawn(async move {
-                    geography::lookup(&ep, &settings).await
-                }));
+                let measured = state
+                    .lock()
+                    .unwrap()
+                    .quality
+                    .get(&server.id)
+                    .is_some_and(|q| q.map_exit.is_some());
+                if !measured {
+                    let ep = core.endpoint.clone();
+                    let settings = cfg.settings.clone();
+                    map_probe = Some(tokio::spawn(async move {
+                        for delay in [0, 3, 12, 60] {
+                            tokio::time::sleep(Duration::from_secs(delay)).await;
+                            if let Some(loc) = geography::lookup(&ep, &settings).await {
+                                return Some(loc);
+                            }
+                        }
+                        None
+                    }));
+                }
             } else if map_probe.as_ref().is_some_and(JoinHandle::is_finished) {
                 let result = map_probe.take().unwrap().await.ok().flatten();
                 let mut s = state.lock().unwrap();

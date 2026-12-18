@@ -76,6 +76,8 @@ pub enum Request {
     Status {},
     Sync {
         applied_port: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extension_version: Option<String>,
         #[serde(default)]
         scope: BrowserScope,
     },
@@ -96,6 +98,9 @@ pub struct Reply {
     dashboard: Option<Box<panel::Dashboard>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     update_available: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_version: Option<&'static str>,
+    can_reload: bool,
     pub released: bool,
     pub use_proxy: bool,
     pub error: Option<String>,
@@ -114,6 +119,8 @@ impl Reply {
         Self {
             dashboard: None,
             update_available: None,
+            client_version: None,
+            can_reload: false,
             released: false,
             use_proxy: false,
             error: Some(text.into()),
@@ -133,6 +140,8 @@ impl Reply {
         Self {
             dashboard: None,
             update_available: None,
+            client_version: None,
+            can_reload: false,
             released: false,
             use_proxy: state.config.settings.main_chrome && state.desired && state.proxy_ready,
             error: None,
@@ -155,8 +164,12 @@ pub fn apply(state: &mut State, request: Request) -> (Reply, bool) {
     let update = match request {
         Request::Sync {
             applied_port,
+            extension_version,
             scope,
         } => {
+            if extension_version.as_deref() == Some(env!("CARGO_PKG_VERSION")) {
+                state.reload_extension = false;
+            }
             state.browser_scope = scope;
             let accepted = state.active_ports.is_some_and(|p| {
                 applied_port.is_some_and(|v| [p.http, p.selected, p.except].contains(&v))
@@ -173,6 +186,8 @@ pub fn apply(state: &mut State, request: Request) -> (Reply, bool) {
                         .as_ref()
                         .filter(|_| !state.updates.installing)
                         .map(|p| p.version.clone()),
+                    client_version: Some(env!("CARGO_PKG_VERSION")),
+                    can_reload: !state.desired && !state.updates.installing,
                     released: state.released,
                     use_proxy: state.config.settings.main_chrome
                         && state.desired
@@ -491,6 +506,23 @@ mod tests {
     }
 
     #[test]
+    fn reload_hint_waits_for_the_running_extension_to_confirm_its_version() {
+        let mut state = State::new(crate::model::Config::default());
+        state.reload_extension = true;
+        let old = serde_json::from_str(r#"{"command":"sync","applied_port":null}"#).unwrap();
+        let reply = apply(&mut state, old).0;
+        assert!(reply.can_reload && state.reload_extension);
+        state.desired = true;
+        let request = Request::Sync {
+            applied_port: None,
+            extension_version: reply.client_version.map(str::to_owned),
+            scope: BrowserScope::Http,
+        };
+        assert!(!apply(&mut state, request).0.can_reload);
+        assert!(!state.reload_extension);
+    }
+
+    #[test]
     fn sync_tracks_user_intent_across_failover_and_disconnect() {
         let mut state = State::new(crate::model::Config::default());
         let ports = Ports::default();
@@ -502,6 +534,7 @@ mod tests {
                 s,
                 Request::Sync {
                     applied_port,
+                    extension_version: None,
                     scope: Default::default(),
                 },
             )

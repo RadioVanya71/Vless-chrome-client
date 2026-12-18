@@ -519,6 +519,8 @@ pub struct RefreshFeedback {
 pub struct State {
     pub background: bool,
     pub show_window: bool,
+    pub reload_extension: bool,
+    pub(crate) panel_map: bool,
     pub panel_seen: Option<std::time::Instant>,
     pub(crate) browser_scope: crate::native::BrowserScope,
     pub(crate) released: bool,
@@ -626,6 +628,8 @@ impl State {
             released: false,
             background: false,
             show_window: false,
+            reload_extension: false,
+            panel_map: false,
             panel_seen: None,
             updates: Default::default(),
             quality: HashMap::new(),

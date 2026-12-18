@@ -174,13 +174,17 @@ def verify(context, page):
     expect(page.locator("#status")).to_have_text("Подключено", timeout=45000)
     routing(page, 10809)
     verify_ports(page, 10809)
-    assert page.evaluate("document.body.scrollWidth <= 392 && document.body.scrollHeight <= 562")
+    # The server label says Netherlands, but the verified tunnel exits in Germany.
+    expect(page.locator("#map")).to_have_text("Показать на карте · DE", timeout=20000)
+    assert page.evaluate("document.body.scrollWidth <= 392 && document.body.scrollHeight <= 560")
     assert page.evaluate("""() => {
         const panel = getComputedStyle(document.body);
         const nav = document.querySelector("nav").getBoundingClientRect();
         const root = getComputedStyle(document.documentElement);
         return parseFloat(panel.borderRadius) === 0 && parseFloat(panel.borderWidth) === 0
           && root.backgroundColor === "rgb(14, 19, 30)" && panel.overflow === "hidden"
+          && panel.backgroundColor === root.backgroundColor && root.overflow === "hidden"
+          && [root,panel].every(s => ["margin","padding","borderWidth"].every(k => parseFloat(s[k]) === 0))
           && document.getElementById("upgrade").hidden
           && nav.left > 0 && nav.bottom < document.body.clientHeight;
     }""")
@@ -301,6 +305,9 @@ def verify(context, page):
         print("Chrome confirmed mandatory kill switch and offline release")
     finally:
         saved.rename(session)
+    expect(page.locator("#status")).to_have_text("Подключено", timeout=20000)
+    routing(page, 10811)
+    print("Panel recovered without a manual refresh after the native session returned")
 
 
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp, ExitStack() as stack:

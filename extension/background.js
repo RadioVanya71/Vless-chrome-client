@@ -15,6 +15,11 @@ let snapshot;
 let active = null;
 let problem = "";
 let timer;
+let retryCount = 0;
+const installed = chrome.runtime.getManifest();
+let reloadCheckAfter = 0;
+let checkingReload = false;
+let reloading = false;
 let queue = Promise.resolve();
 
 function owned(setting) {
@@ -193,7 +198,10 @@ function native(request) {
   });
 }
 function sync() {
-  return native({command: "sync", scope: siteScope, applied_port: active || null});
+  const request = {command: "sync", scope: siteScope, applied_port: active || null};
+  // Older hosts reject unknown fields. Negotiate on the first heartbeat.
+  if (latest?.client_version) request.extension_version = installed.version;
+  return native(request);
 }
 function poll() {
   if (port) sync().catch(() => {});
@@ -202,11 +210,49 @@ function poll() {
 // The sync heartbeat already runs with the popup closed. A badge must never
 // delay proxy reconciliation or wake the Windows client just to check GitHub.
 let badgeVersion;
-function updateBadge(version = "") {
-  if (version === badgeVersion) return;
-  badgeVersion = version;
-  chrome.action.setBadgeText({text: version ? "↑" : ""});
-  chrome.action.setTitle({title: version ? "Onyx VPN · Доступно обновление " + version : "Onyx VPN"});
+function updateBadge(version = "", reload = false) {
+  const key = reload ? "reload" : version;
+  if (key === badgeVersion) return;
+  badgeVersion = key;
+  chrome.action.setBadgeText({text: reload ? "↻" : version ? "↑" : ""});
+  chrome.action.setTitle({title: reload ? "Onyx VPN · Перезагрузите расширение" :
+    version ? "Onyx VPN · Доступно обновление " + version : "Onyx VPN"});
+}
+
+function needsReload(version) {
+  return !!installed.key && !installed.update_url && typeof version === "string" &&
+    version.localeCompare(installed.version, "en", {numeric: true}) > 0;
+}
+
+// Never drop a live proxy, a fail-closed policy or an open editor. The version
+// and key must match the unpacked files actually served by this extension.
+async function autoReload(reply) {
+  const version = reply.client_version;
+  if (!needsReload(version) || reloading || checkingReload || Date.now() < reloadCheckAfter) return;
+  const idle = () => latest === reply && reply.can_reload === true && !reply.use_proxy &&
+    !reply.error && active === 0 && !blocked && !problem && !pending.length;
+  if (!idle() || !chrome.runtime.getContexts) return;
+  checkingReload = true;
+  reloadCheckAfter = Date.now() + 5000;
+  try {
+    const {armed} = await chrome.storage.local.get("armed");
+    if (armed || (await chrome.storage.session.get("attemptedReload")).attemptedReload === version) return;
+    const file = await fetch(chrome.runtime.getURL("manifest.json"), {cache:"no-store"});
+    const disk = await file.json();
+    if (disk.version !== version || disk.key !== installed.key || disk.update_url) return;
+    if ((await chrome.runtime.getContexts({contextTypes:["POPUP"]})).length || !idle()) return;
+    await chrome.storage.session.set({attemptedReload: version});
+    if (!idle()) {
+      await chrome.storage.session.remove("attemptedReload");
+      return;
+    }
+    reloading = true;
+    chrome.runtime.reload();
+  } catch {
+    // The popup and Windows client also offer a manual reload.
+  } finally {
+    checkingReload = false;
+  }
 }
 
 function connect() {
@@ -217,6 +263,7 @@ function connect() {
   connection.onMessage.addListener(reply => {
     if (port !== connection) return;
     responded = true;
+    retryCount = 0;
     const item = pending.shift();
     if (item && item.command !== "sync") {
       item.resolve(reply);
@@ -224,8 +271,12 @@ function connect() {
     }
     replyScope = item?.scope ?? siteScope;
     latest = reply;
-    updateBadge(reply.update_available);
-    update().then(() => item?.resolve(reply));
+    const reload = needsReload(reply.client_version);
+    updateBadge(reply.update_available, reload);
+    update().then(() => {
+      item?.resolve(reply);
+      if (reload) void autoReload(reply);
+    });
     clearTimeout(timer);
     timer = setTimeout(poll, 1000);
   });
@@ -238,9 +289,10 @@ function connect() {
     for (const item of pending.splice(0)) item.reject(new Error(unavailable));
     clearTimeout(timer);
     update();
-    // A client update retires the running native host. Retry a live port
-    // promptly once, keeping the alarm fallback when the host is missing.
-    if (responded) timer = setTimeout(connect, 3000);
+    // A portable upgrade can replace the host across several reconnects.
+    if (responded) retryCount = 0;
+    const delay = [2000, 4000, 8000, 16000][retryCount++];
+    if (delay) timer = setTimeout(connect, delay);
     chrome.alarms.create("reconnect", {delayInMinutes: 1});
   });
   poll();

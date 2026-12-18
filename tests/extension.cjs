@@ -4,7 +4,7 @@ const vm = require("node:vm");
 const fs = require("node:fs");
 const path = require("node:path");
 
-function fixture() {
+function fixture(disk) {
   const events = {};
   const listen = name => ({addListener(callback) {events[name] = callback;}});
   function setting(value) {
@@ -38,6 +38,9 @@ function fixture() {
   const chrome = {
     action,
     runtime: {
+      getManifest:()=>({version:"0.2.28",key:"test-key"}),
+      getContexts:async()=>events.contexts || [],
+      reload:()=>{events.reloaded=(events.reloaded||0)+1;},
       id:"fixture", getURL:path=>"chrome-extension://fixture/"+path, onStartup:listen("start"), onInstalled:listen("install"),
       onMessage:listen("popup"),
       connectNative(name) {
@@ -50,7 +53,7 @@ function fixture() {
       session:{get:async()=>session,set:async values=>Object.assign(session,values),remove:async k=>delete session[k]}},
     proxy:{settings:proxy},privacy:{network:{webRTCIPHandlingPolicy:rtc}}
   };
-  const ctx=vm.createContext({chrome,setTimeout(fn) {events.poll=fn;},clearTimeout(){}});
+  const ctx=vm.createContext({chrome,fetch:async()=>({json:async()=>disk}),setTimeout(fn) {events.poll=fn;},clearTimeout(){}});
   vm.runInContext(fs.readFileSync(path.join(__dirname,"../extension/background.js"),"utf8"),ctx);
   const settle=()=>vm.runInContext("queue",ctx);
   const report=reply=>{events.reply(reply);return settle();};
@@ -58,6 +61,33 @@ function fixture() {
   return {events,proxy,rtc,mode,report,sent,settle,action};
 }
 const on = {use_proxy:true,ports:{http:10809,selected:10810,except:10811}};
+
+test("reload only a matching unpacked update while idle and keep old hosts compatible",async()=>{
+  const ready={use_proxy:false,released:true,can_reload:true,client_version:"0.2.29"};
+  const disk={version:"0.2.29",key:"test-key"};
+  const {events,report,sent}=fixture(disk);
+  assert.equal("extension_version" in sent[0],false);
+  await report(ready);await flush();
+  assert.equal(events.reloaded,1);
+  events.poll();
+  assert.equal(sent.at(-1).extension_version,"0.2.28");
+  for (const [file,reply,contexts] of [
+    [{...disk,key:"other"},ready], [{...disk,version:"0.2.30"},ready],
+    [disk,{...ready,can_reload:false}], [disk,{...ready,...on}],
+    [disk,{...ready,client_version:"0.2.28"}], [disk,ready,[{contextType:"POPUP"}]]
+  ]) {
+    const f=fixture(file);
+    f.events.contexts=contexts;
+    await f.report(reply);await flush();
+    assert.equal(f.events.reloaded,undefined);
+  }
+  const f=fixture(disk);
+  await f.report(on);
+  await f.report({...ready,released:false});await flush();
+  assert.equal(f.events.reloaded,undefined);
+  assert.equal(f.action.badge,"↻");
+  assert.equal(f.proxy.value.pacScript.mandatory,true);
+});
 
 test("connect, acknowledge, switch modes, disconnect and restore settings", async()=>{
   const {events,proxy,rtc,mode,report,sent}=fixture();

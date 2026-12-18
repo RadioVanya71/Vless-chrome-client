@@ -214,6 +214,10 @@ impl Flight {
     }
 }
 
+pub(super) fn reset_camera(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<Flight>(egui::Id::new("world-camera")));
+}
+
 fn camera(ctx: &egui::Context, target: Option<Pos2>, switching: bool) -> (Camera, f32) {
     let now = ctx.input(|i| i.time);
     let key = egui::Id::new("world-camera");

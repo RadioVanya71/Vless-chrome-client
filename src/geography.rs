@@ -60,8 +60,10 @@ struct Report {
     longitude: serde_json::Value,
     #[serde(default)]
     latitude: serde_json::Value,
-    city: Option<String>,
-    asn: Option<u32>,
+    #[serde(default)]
+    city: serde_json::Value,
+    #[serde(default)]
+    asn: serde_json::Value,
 }
 
 pub(crate) fn parse(bytes: &[u8]) -> Option<Location> {
@@ -78,6 +80,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<Location> {
     }
     let city = data
         .city
+        .as_str()
         .map(|c| c.trim().to_lowercase())
         .filter(|c| !c.is_empty() && c.len() <= 128 && !c.chars().any(char::is_control));
     // Malformed optional fields must not break country locking.
@@ -93,7 +96,11 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<Location> {
         coordinates,
         country: code,
         city,
-        asn: data.asn.filter(|n| *n != 0),
+        asn: data
+            .asn
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n != 0),
     })
 }
 
@@ -467,7 +474,9 @@ fn require_valid_country_and_ip_and_treat_absent_city_as_unknown() {
     ] {
         assert!(parse(raw.as_bytes()).is_none());
     }
+    let invalid = br#"{"ip":"203.0.113.1","country_code":"DE","asn":"N/A","city":false}"#;
     let unknown = parse(br#"{"ip":"203.0.113.1","country_code":"DE"}"#).unwrap();
+    assert_eq!(parse(invalid), Some(unknown.clone()));
     let memory = AutoMemory {
         last: None,
         anchor: Some(unknown.clone()),

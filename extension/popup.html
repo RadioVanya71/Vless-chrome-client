@@ -2,6 +2,8 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0e131e">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Onyx VPN</title>
   <link rel="stylesheet" href="popup.css">
@@ -27,6 +29,7 @@
     <div class="grow"><strong>Трафик VPN заблокирован</strong><div class="sub">Нет связи. Подключитесь снова.</div></div>
     <button id="release">Снять блокировку</button>
   </div>
+  <div id="reloadHint" role="status" hidden></div>
   <div id="message" role="alert" hidden></div>
   <main>
     <section id="home">
@@ -36,6 +39,7 @@
             <div id="status" role="status">Запуск клиента…</div>
             <h2 id="server" class="cut">Один момент</h2>
             <div id="scope" class="sub"></div>
+            <button id="map" hidden>Показать на карте</button>
           </div>
           <button id="power" disabled title="Подключить" aria-label="Подключить">
             <svg viewBox="0 0 24 24"><path d="M12 2v10M6.5 4.9a9 9 0 1 0 11 0"/></svg>
@@ -137,8 +141,9 @@
     </section>
     <section id="offline" class="page" hidden>
       <h2>Нет связи с клиентом</h2>
-      <p>Откройте Onyx VPN для Windows версии 0.2.19 или новее. В настройках нажмите «Настроить Chrome».</p>
-      <p class="sub">После обновления клиента перезагрузите расширение на странице chrome://extensions.</p>
+      <p id="recovery" role="status">Восстанавливаем связь с Onyx VPN…</p>
+      <p class="sub">После обновления отключите VPN и нажмите ⟳ на карточке Onyx VPN в Chrome. Если это не помогло, откройте «Настройки → Настроить Chrome» в приложении.</p>
+      <button id="manage">Открыть расширения</button>
       <button class="primary" id="retry">Повторить</button>
     </section>
   </main>

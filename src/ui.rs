@@ -437,6 +437,19 @@ impl App {
 
         let mut cmds = vec![];
         self.chrome_setup.observe(&mut s, &mut cmds);
+        if std::mem::take(&mut s.show_window) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        // A popup can finish connecting while the window is minimized or
+        // behind Chrome. Replay the flight once the user sees the map.
+        let show_map = s.panel_map && ctx.input(|i| i.focused);
+        if show_map {
+            s.panel_map = false;
+            self.page = Page::Connection;
+            self.confirming = None;
+            world::reset_camera(ctx);
+        }
         self.navigation(ctx, &s);
         traffic_bar(ctx, &mut s);
         egui::CentralPanel::default()
@@ -453,7 +466,14 @@ impl App {
                 if let Some(notice) = self.notice {
                     ui.colored_label(tone(ui.ctx(), WARN), notice);
                 }
-                egui::ScrollArea::vertical()
+                if s.reload_extension {
+                    chrome_setup::reload_notice(ui, &mut s);
+                }
+                let mut scroll = egui::ScrollArea::vertical();
+                if show_map {
+                    scroll = scroll.vertical_scroll_offset(0.);
+                }
+                scroll
                     .id_salt(self.page.label(s.config.settings.language))
                     .auto_shrink([false, false])
                     .show(ui, |ui| match self.page {
@@ -2126,6 +2146,7 @@ mod tests {
                 &mut s,
                 crate::native::Request::Sync {
                     applied_port: None,
+                    extension_version: None,
                     scope: Default::default(),
                 },
             );
@@ -2582,8 +2603,26 @@ mod tests {
             }
             assert!(!has(&render(&mut app, 6.), "Амстердам"));
             assert!(has(&render(&mut app, 8.), "Токио"));
-            app.state.lock().unwrap().config.settings.map_location = false;
-            assert!(!has(&render(&mut app, 9.), "Токио"));
+            // A Chrome connection completed behind another page. On return
+            // replay the flight even when the last exit had the same location.
+            app.page = Page::Settings;
+            {
+                let mut s = app.state.lock().unwrap();
+                s.config.settings.main_chrome = true;
+                s.extension_seen = Some((std::time::Instant::now(), true));
+                s.panel_map = true;
+            }
+            assert!(!has(&render(&mut app, 8.1), "Токио"));
+            assert!(app.page == Page::Connection);
+            assert!(has(&render(&mut app, 10.), "Токио"));
+            app.state.lock().unwrap().extension_seen = None;
+            assert!(!has(&render(&mut app, 11.), "Токио"));
+            {
+                let mut s = app.state.lock().unwrap();
+                s.extension_seen = Some((std::time::Instant::now(), true));
+                s.config.settings.map_location = false;
+            }
+            assert!(!has(&render(&mut app, 12.), "Токио"));
         }
     }
 }
