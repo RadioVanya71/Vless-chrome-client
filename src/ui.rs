@@ -438,7 +438,7 @@ impl App {
         let mut cmds = vec![];
         self.chrome_setup.observe(&mut s, &mut cmds);
         self.navigation(ctx, &s);
-        traffic_bar(ctx, &s.traffic, s.config.settings.language);
+        traffic_bar(ctx, &mut s);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(tone(ctx, BG)).inner_margin(
                 if self.page == Page::Connection {
@@ -450,8 +450,6 @@ impl App {
                 },
             ))
             .show(ctx, |ui| {
-                let importing = s.importing;
-                update_banner(ui, &mut s.updates, self.page == Page::Settings, importing);
                 if let Some(notice) = self.notice {
                     ui.colored_label(tone(ui.ctx(), WARN), notice);
                 }
@@ -641,7 +639,121 @@ fn ms(value: Option<f64>) -> String {
     value.map_or("—".into(), |v| format!("{v:.0} мс"))
 }
 
-fn traffic_bar(ctx: &egui::Context, rates: &crate::traffic::Rates, language: Language) {
+fn update_slot(ui: &mut egui::Ui, status: &mut crate::updates::Status, importing: bool) {
+    let ctx = ui.ctx().clone();
+    let version = concat!("v", env!("CARGO_PKG_VERSION"));
+    ui.label(RichText::new(version).color(tone(&ctx, MUTED)).size(13.))
+        .on_hover_text(concat!("Onyx VPN ", env!("CARGO_PKG_VERSION")));
+    if status.installing || status.busy || status.request {
+        ui.add(egui::Spinner::new().size(14.));
+        muted(
+            ui,
+            if status.installing {
+                "Установка…"
+            } else {
+                "Проверяем…"
+            },
+        );
+        return;
+    }
+    if let Some(message) = status.notice {
+        let ok = message == "Клиент обновлён";
+        let label = if ok {
+            "Обновлено"
+        } else {
+            "Ошибка"
+        };
+        let button = egui::Button::new(
+            RichText::new(format!("{} ×", tr(&ctx, label)))
+                .size(13.)
+                .color(tone(&ctx, if ok { GOOD } else { WARN })),
+        )
+        .frame(false);
+        if ui.add(button).on_hover_text(tr(&ctx, message)).clicked() {
+            status.notice = None;
+        }
+        if status.ready.is_none() {
+            return;
+        }
+    }
+    if let Some(package) = &status.ready {
+        let hint = if importing {
+            "Дождитесь обновления подписок и повторите."
+        } else {
+            "Клиент перезапустится сам"
+        };
+        if status.notice.is_none() && package.version.len() <= 12 {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(6., 12.), egui::Sense::hover());
+            let center = rect.center();
+            ui.painter().add(egui::Shape::line(
+                vec![
+                    center + egui::vec2(-2., -4.),
+                    center + egui::vec2(2., 0.),
+                    center + egui::vec2(-2., 4.),
+                ],
+                egui::Stroke::new(1.4_f32, tone(&ctx, MUTED)),
+            ));
+            muted(ui, package.version.clone());
+        }
+        let button = egui::Button::new(
+            RichText::new(tr(&ctx, "Обновить"))
+                .size(13.)
+                .strong()
+                .color(tone(&ctx, BG)),
+        )
+        .fill(tone(&ctx, ACCENT))
+        .stroke(egui::Stroke::NONE)
+        .corner_radius(8.);
+        let tooltip = format!(
+            "{} {}\n{}",
+            tr(&ctx, "Новая версия"),
+            package.version,
+            tr(&ctx, hint)
+        );
+        if ui
+            .add_enabled(!importing, button)
+            .on_disabled_hover_text(&tooltip)
+            .on_hover_text(tooltip)
+            .clicked()
+        {
+            status.begin();
+        }
+    } else {
+        let (label, color) = if status.failed {
+            ("Повторить проверку", WARN)
+        } else if status.message.is_empty() {
+            ("Проверить сейчас", ACCENT)
+        } else {
+            ("Актуальная версия", GOOD)
+        };
+        let tooltip = if status.message.is_empty() {
+            tr(&ctx, "Проверить обновления").to_owned()
+        } else {
+            format!(
+                "{}\n{}",
+                tr(&ctx, status.message),
+                tr(&ctx, "Проверить сейчас")
+            )
+        };
+        if ui
+            .add(
+                egui::Button::new(
+                    RichText::new(tr(&ctx, label))
+                        .size(13.)
+                        .color(tone(&ctx, color)),
+                )
+                .frame(false),
+            )
+            .on_hover_text(tooltip)
+            .clicked()
+        {
+            status.request = true;
+        }
+    }
+}
+
+fn traffic_bar(ctx: &egui::Context, state: &mut State) {
+    let language = state.config.settings.language;
     egui::TopBottomPanel::bottom("traffic")
         .frame(
             egui::Frame::new()
@@ -649,28 +761,62 @@ fn traffic_bar(ctx: &egui::Context, rates: &crate::traffic::Rates, language: Lan
                 .inner_margin(egui::Margin::symmetric(12, 6)),
         )
         .show(ctx, |ui| {
-            let layout = egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true);
-            ui.with_layout(layout, |ui| {
-                let down = format_rate(rates.vpn.download, language);
-                let up = format_rate(rates.vpn.upload, language);
+            ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.;
-                for (dir, label, value, ink) in
-                    [(1., "Отдача", up, ACCENT), (-1., "Приём", down, GOOD)]
-                {
-                    ui.label(RichText::new(format!("{}  {value}", tr(ctx, label))).size(13.))
-                        .on_hover_text(tr(ctx, "Трафик приложений через локальный прокси"));
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(12., 16.), egui::Sense::hover());
-                    let pt = |x, y: f32| rect.center() + egui::vec2(x, dir * y);
-                    let stroke = egui::Stroke::new(1.7_f32, tone(ctx, ink));
-                    ui.painter().line_segment([pt(0., 6.), pt(0., -5.)], stroke);
-                    ui.painter().add(egui::Shape::line(
-                        vec![pt(-4., -1.), pt(0., -5.), pt(4., -1.)],
-                        stroke,
-                    ));
-                    ui.add_space(10.);
-                }
-                muted(ui, "Через VPN");
+                ui.spacing_mut().button_padding = egui::vec2(8., 4.);
+                update_slot(ui, &mut state.updates, state.importing);
+                let rates = [
+                    (
+                        1.,
+                        "Отдача",
+                        format_rate(state.traffic.vpn.upload, language),
+                        ACCENT,
+                    ),
+                    (
+                        -1.,
+                        "Приём",
+                        format_rate(state.traffic.vpn.download, language),
+                        GOOD,
+                    ),
+                ];
+                let width = |text: &str| {
+                    ui.painter()
+                        .layout_no_wrap(
+                            text.into(),
+                            egui::FontId::proportional(13.),
+                            Color32::WHITE,
+                        )
+                        .size()
+                        .x
+                };
+                let need = rates
+                    .iter()
+                    .map(|(_, label, value, _)| {
+                        width(&format!("{}  {value}", tr(ctx, label))) + 24.
+                    })
+                    .sum::<f32>();
+                let full = ui.available_width() >= need;
+                let legend = ui.available_width() >= need + width(tr(ctx, "Через VPN")) + 6.;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for (dir, label, value, ink) in rates {
+                        let description = format!("{}  {value}", tr(ctx, label));
+                        let text = if full { description.clone() } else { value };
+                        ui.label(RichText::new(text).size(13.))
+                            .on_hover_text(format!("{} · {description}", tr(ctx, "Через VPN")));
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(12., 16.), egui::Sense::hover());
+                        let pt = |x, y: f32| rect.center() + egui::vec2(x, dir * y);
+                        let stroke = egui::Stroke::new(1.7_f32, tone(ctx, ink));
+                        ui.painter().line_segment([pt(0., 6.), pt(0., -5.)], stroke);
+                        ui.painter().add(egui::Shape::line(
+                            vec![pt(-4., -1.), pt(0., -5.), pt(4., -1.)],
+                            stroke,
+                        ));
+                    }
+                    if legend {
+                        muted(ui, "Через VPN");
+                    }
+                });
             });
         });
 }
@@ -1395,139 +1541,24 @@ fn update_controls(
     cmds: &mut Vec<Command>,
 ) {
     card(ui, SURFACE, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(tr(ui.ctx(), "Обновления клиента"))
-                    .size(18.)
-                    .strong(),
-            );
-            muted(ui, env!("CARGO_PKG_VERSION"));
-        });
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .checkbox(
-                    &mut c.auto_updates,
-                    tr(ui.ctx(), "Скачивать новые релизы с GitHub"),
-                )
-                .changed()
-            {
-                if c.auto_updates && !status.busy {
-                    status.request = true;
-                }
-                cmds.push(Command::Save);
-            }
-            if ui
-                .add_enabled(
-                    !status.busy && !status.request,
-                    egui::Button::new(tr(ui.ctx(), "Проверить сейчас")),
-                )
-                .clicked()
-            {
+        ui.label(
+            RichText::new(tr(ui.ctx(), "Обновления клиента"))
+                .size(18.)
+                .strong(),
+        );
+        if ui
+            .checkbox(
+                &mut c.auto_updates,
+                tr(ui.ctx(), "Скачивать новые релизы с GitHub"),
+            )
+            .changed()
+        {
+            if c.auto_updates && !status.busy {
                 status.request = true;
             }
-            if status.busy {
-                ui.spinner();
-            }
-        });
-        if !status.message.is_empty() {
-            muted(ui, status.message);
+            cmds.push(Command::Save);
         }
     });
-}
-
-fn update_banner(
-    ui: &mut egui::Ui,
-    status: &mut crate::updates::Status,
-    settings: bool,
-    importing: bool,
-) {
-    if let Some(message) = status.notice {
-        ui.horizontal_wrapped(|ui| {
-            let success = message == "Клиент обновлён";
-            let color = tone(ui.ctx(), if success { GOOD } else { WARN });
-            ui.colored_label(color, tr(ui.ctx(), message));
-            if success {
-                muted(ui, env!("CARGO_PKG_VERSION"));
-            }
-            if ui
-                .small_button("×")
-                .on_hover_text(tr(ui.ctx(), "Скрыть"))
-                .clicked()
-            {
-                status.notice = None;
-            }
-        });
-    }
-    let Some(package) = &status.ready else {
-        return;
-    };
-    if status.dismissed && !settings && !status.installing {
-        return;
-    }
-    let version = package.version.clone();
-    egui::Frame::new()
-        .fill(tone(ui.ctx(), ACTIVE_NAV))
-        .corner_radius(12.)
-        .inner_margin(egui::Margin::symmetric(12, 9))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.;
-                let left = (ui.available_width() - 168.).max(110.);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(left, 37.),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.set_width(left);
-                        ui.spacing_mut().item_spacing.y = 2.;
-                        ui.label(
-                            RichText::new(format!("{} {}", tr(ui.ctx(), "Новая версия"), version))
-                                .size(16.)
-                                .strong()
-                                .color(tone(ui.ctx(), TEXT)),
-                        );
-                        let hint = if status.installing {
-                            "Проверяем файлы и готовим перезапуск…"
-                        } else if importing {
-                            "Дождитесь обновления подписок и повторите."
-                        } else {
-                            "Клиент перезапустится сам"
-                        };
-                        ui.label(
-                            RichText::new(tr(ui.ctx(), hint))
-                                .size(13.)
-                                .color(tone(ui.ctx(), MUTED)),
-                        );
-                    },
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if status.installing {
-                        ui.spinner();
-                    } else {
-                        if !settings
-                            && ui
-                                .add(
-                                    egui::Button::new(RichText::new("×").size(21.))
-                                        .frame(false)
-                                        .min_size(egui::vec2(28., 32.)),
-                                )
-                                .on_hover_text(tr(ui.ctx(), "Позже"))
-                                .clicked()
-                        {
-                            status.dismissed = true;
-                        }
-                        let install = action(ui, "Обновить").min_size(egui::vec2(112., 36.));
-                        if ui
-                            .add_enabled(!importing && !status.busy && !status.request, install)
-                            .clicked()
-                        {
-                            status.begin();
-                        }
-                    }
-                });
-            });
-        });
-    ui.add_space(6.);
 }
 
 fn auto_preferences(ui: &mut egui::Ui, state: &mut State, cmds: &mut Vec<Command>) {
@@ -2330,6 +2361,53 @@ mod tests {
     }
 
     #[test]
+    fn version_and_update_stay_at_bottom_left_on_every_page() {
+        for size in [egui::vec2(480., 440.), egui::vec2(960., 720.)] {
+            let ctx = egui::Context::default();
+            let (mut app, _rx) = home_fixture(&ctx, Mode::Manual, false);
+            for page in [
+                Page::Connection,
+                Page::Subscriptions,
+                Page::Applications,
+                Page::Sites,
+                Page::Settings,
+                Page::Journal,
+            ] {
+                app.page = page;
+                {
+                    let mut s = app.state.lock().unwrap();
+                    s.updates.ready = Some(crate::updates::fixture());
+                    s.traffic.vpn.download = 1_000_000_000.;
+                    s.traffic.vpn.upload = 1_000_000_000.;
+                }
+                let frame = home_frame(&mut app, &ctx, size, vec![]);
+                let version = text_rect(&frame, concat!("v", env!("CARGO_PKG_VERSION")));
+                let install = text_rect(&frame, "Обновить");
+                assert!(version.left() < 25. && version.top() > size.y - 45.);
+                assert!(version.right() < install.left() && install.right() < size.x / 2.);
+                let rates: Vec<_> = frame
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text().contains("МиБ/с") => {
+                            Some(t.galley.mesh_bounds.translate(t.pos.to_vec2()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(rates.len(), 2);
+                for rate in rates {
+                    assert!(
+                        rate.left() > install.right()
+                            && rate.right() < size.x
+                            && rate.top() > size.y - 45.
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn update_prompt_and_subscription_actions_are_separate_and_fit() {
         for size in [
             egui::vec2(480., 440.),
@@ -2344,7 +2422,8 @@ mod tests {
             let info = text_rect(&frame, "Подробности");
             let refresh = text_rect(&frame, "Обновить подписку");
             let check = text_rect(&frame, "Проверить все");
-            assert!(install.bottom() < info.top() && info.bottom() < refresh.top());
+            assert!(info.bottom() < refresh.top() && refresh.bottom() < install.top());
+            assert!(install.right() < size.x / 2. && install.bottom() <= size.y);
             assert!(
                 refresh.right() < check.left()
                     && check.right() < size.x

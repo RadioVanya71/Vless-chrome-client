@@ -30,7 +30,7 @@ pub(crate) struct Status {
     pub ready: Option<Package>,
     pub install: bool,
     pub installing: bool,
-    pub dismissed: bool,
+    pub failed: bool,
     pub notice: Option<&'static str>,
     pub restart: Option<std::process::ChildStdin>,
 }
@@ -48,7 +48,6 @@ impl Status {
             self.busy = true;
             self.installing = true;
             self.install = true;
-            self.dismissed = false;
             self.notice = None;
             self.message = "Проверяем файлы и готовим перезапуск…";
         }
@@ -536,7 +535,7 @@ pub async fn run(state: Shared, dir: PathBuf) {
             let start = !s.updates.busy
                 && (s.updates.request
                     || (s.config.settings.auto_updates
-                        && (!s.background || s.desired)
+                        && (!s.background || s.desired || s.panel_seen.is_some())
                         && Instant::now() >= next));
             if start {
                 s.updates.request = false;
@@ -549,15 +548,9 @@ pub async fn run(state: Shared, dir: PathBuf) {
             let result = check(&dir).await;
             let mut s = state.lock().unwrap();
             s.updates.busy = false;
+            s.updates.failed = result.is_err();
             s.updates.message = match result {
                 Ok(Some(file)) => {
-                    if s.updates
-                        .ready
-                        .as_ref()
-                        .is_none_or(|old| old.version != file.version)
-                    {
-                        s.updates.dismissed = false;
-                    }
                     s.updates.ready = Some(file);
                     "Обновление проверено и готово к установке."
                 }

@@ -1,7 +1,6 @@
 :root {
-  /* Chrome owns the rectangular window. Match its canvas at the corners. */
-  color-scheme: light dark;
-  background: Canvas;
+  color-scheme: dark;
+  background: var(--bg);
   --bg: #0e131e;
   --tile: #182130;
   --line: #273244;
@@ -16,8 +15,6 @@ body {
   color-scheme: dark;
   margin: 0;
   overflow: hidden;
-  border-radius: 20px;
-  border: 1px solid #29364b;
   width: 392px;
   height: 562px;
   display: flex;
@@ -60,6 +57,14 @@ h2 { font-size: 21px; line-height: 1.3; font-weight: 600; letter-spacing: -.5px 
 h3 { font-size: 15px; font-weight: 600 }
 .row, header, .metrics, nav, .segment, .search { display: flex; align-items: center; gap: 10px }
 header { padding: 0 12px 0 16px; height: 49px; flex: none; gap: 8px }
+#upgrade {
+  color: var(--mint); background: #143532; border: 1px solid #265149;
+  padding: 5px 9px; gap: 5px; font-size: 12px; font-weight: 600; border-radius: 8px;
+  max-width: 196px; white-space: nowrap;
+}
+#upgrade:hover:enabled { color: #b0ffe7; background: #19493f }
+#upgrade svg { width: 15px; height: 15px }
+#upgrade span { overflow: hidden; text-overflow: ellipsis }
 .logo { width: 24px; height: 24px; stroke: none }
 .icon, .text { color: var(--blue); border: none; background: none; padding: 6px }
 .icon { color: var(--muted) }

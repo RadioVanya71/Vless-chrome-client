@@ -41,6 +41,9 @@ pub enum BrowserScope {
 pub enum Request {
     Dashboard {},
     ShowClient {},
+    InstallUpdate {
+        version: String,
+    },
     Connect {},
     Disconnect {},
     CheckAll {},
@@ -91,6 +94,8 @@ pub enum Request {
 pub struct Reply {
     #[serde(skip_serializing_if = "Option::is_none")]
     dashboard: Option<Box<panel::Dashboard>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    update_available: Option<String>,
     pub released: bool,
     pub use_proxy: bool,
     pub error: Option<String>,
@@ -108,6 +113,7 @@ impl Reply {
     pub fn error(text: impl Into<String>) -> Self {
         Self {
             dashboard: None,
+            update_available: None,
             released: false,
             use_proxy: false,
             error: Some(text.into()),
@@ -126,6 +132,7 @@ impl Reply {
             .find(|s| Some(s.id) == state.current);
         Self {
             dashboard: None,
+            update_available: None,
             released: false,
             use_proxy: state.config.settings.main_chrome && state.desired && state.proxy_ready,
             error: None,
@@ -160,6 +167,12 @@ pub fn apply(state: &mut State, request: Request) -> (Reply, bool) {
             return (
                 Reply {
                     dashboard: None,
+                    update_available: state
+                        .updates
+                        .ready
+                        .as_ref()
+                        .filter(|_| !state.updates.installing)
+                        .map(|p| p.version.clone()),
                     released: state.released,
                     use_proxy: state.config.settings.main_chrome
                         && state.desired

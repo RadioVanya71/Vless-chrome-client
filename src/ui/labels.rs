@@ -1,5 +1,7 @@
 pub(super) fn english(text: &str) -> &str {
     match text {
+        "Ошибка" => "Error",
+        "Проверяем…" => "Checking…",
         "Показывать выход VPN на карте" => "Show VPN exit on the map",
         "Город определяется через IP.SB по VPN. Проверки страны в режиме «Авто» работают отдельно." => "City lookup uses IP.SB through the VPN. Automatic country checks are independent.",
         "Местоположение выхода неизвестно" => "Exit location unavailable",
@@ -248,6 +250,11 @@ pub(super) fn english(text: &str) -> &str {
         "Не найдена папка Windows" => "Windows folder not found",
         "Основной Chrome · через расширение" => "Main Chrome profile · extension",
         "Отдельный браузер" => "Separate browser",
+        "Проверить обновления" => "Check for updates",
+        "Повторить проверку" => "Retry check",
+        "Актуальная версия" => "Up to date",
+        "Обновлено" => "Updated",
+        "Установка…" => "Installing…",
         "Новая версия" => "New version",
         "Обновить" => "Update",
         "Клиент перезапустится сам" => "The app will restart automatically",

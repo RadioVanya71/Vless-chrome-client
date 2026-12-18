@@ -172,9 +172,31 @@ def verify(context, page):
     assert page.evaluate("""() => {
         const panel = getComputedStyle(document.body);
         const nav = document.querySelector("nav").getBoundingClientRect();
-        return parseFloat(panel.borderRadius) >= 16 && panel.overflow === "hidden"
+        const root = getComputedStyle(document.documentElement);
+        return parseFloat(panel.borderRadius) === 0 && parseFloat(panel.borderWidth) === 0
+          && root.backgroundColor === "rgb(14, 19, 30)" && panel.overflow === "hidden"
+          && document.getElementById("upgrade").hidden
           && nav.left > 0 && nav.bottom < document.body.clientHeight;
     }""")
+    # Exercise the conditional header without contacting GitHub or starting an install.
+    assert page.evaluate("""() => {
+        const button = document.getElementById("upgrade");
+        const original = state.update;
+        try {
+            state.update = {version: "42.0.0", busy: false, installing: false};
+            drawUpdate();
+            if (button.hidden || button.disabled || !button.innerText.includes("42.0.0")
+                || button.getBoundingClientRect().right > document.getElementById("settings").getBoundingClientRect().left
+                || document.body.scrollWidth > 392) return false;
+            state.update.busy = true;
+            drawUpdate();
+            return button.disabled;
+        } finally {
+            state.update = original;
+            drawUpdate();
+        }
+    }""")
+    expect(page.locator("#upgrade")).to_be_hidden()
     page.mouse.move(2, 2)
     page.locator("body").screenshot(path=root / "dist/Chrome-panel.png")
 

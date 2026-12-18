@@ -31,7 +31,12 @@ function fixture() {
   const prefs = {};
   const session = {};
   const sent = [];
+  const action = {
+    setBadgeText({text}) {this.badge = text;},
+    setTitle({title}) {this.title = title;}
+  };
   const chrome = {
+    action,
     runtime: {
       id:"fixture", getURL:path=>"chrome-extension://fixture/"+path, onStartup:listen("start"), onInstalled:listen("install"),
       onMessage:listen("popup"),
@@ -50,7 +55,7 @@ function fixture() {
   const settle=()=>vm.runInContext("queue",ctx);
   const report=reply=>{events.reply(reply);return settle();};
   const mode=mode=>new Promise(resolve=>events.popup({command:"mode",mode},{id:"fixture",url:chrome.runtime.getURL("popup.html")},resolve));
-  return {events,proxy,rtc,mode,report,sent,settle};
+  return {events,proxy,rtc,mode,report,sent,settle,action};
 }
 const on = {use_proxy:true,ports:{http:10809,selected:10810,except:10811}};
 
@@ -215,4 +220,25 @@ test("switching to selected never defaults to DIRECT before a fresh reply",async
   events.end();await settle();
   const pac=vm.runInNewContext(proxy.value.pacScript.data+";FindProxyForURL");
   assert.notEqual(pac("", "private.example.test"),"DIRECT");
+});
+
+test("only a verified update shows a badge, confirmation leaves the proxy intact", async()=>{
+  const {events,proxy,report,sent,action}=fixture();
+  await report(on);
+  assert.equal(action.badge,"");
+  events.poll();
+  await report({...on,update_available:"42.0.0"});
+  assert.equal(action.badge,"↑");
+  assert.match(action.title,/42\.0\.0/);
+  const request = {command:"install_update",version:"42.0.0"};
+  const result = new Promise(resolve=>events.popup({command:"panel",request},
+    {id:"fixture",url:"chrome-extension://fixture/popup.html"},resolve));
+  assert.deepEqual(sent.at(-1),request);
+  await report({error:null});
+  await result;
+  assert.equal(proxy.value.rules.singleProxy.port,10809);
+  events.poll();
+  await report(on);
+  assert.equal(action.badge,"");
+  assert.equal(action.title,"Onyx VPN");
 });

@@ -593,6 +593,14 @@ impl State {
 
     pub fn background_idle(&self, started: std::time::Instant) -> bool {
         use std::time::Duration;
+        // The background loop must hand off a prepared install to finish(),
+        // even with a live VPN. Do not exit mid-download or during staging.
+        if self.updates.restart.is_some() {
+            return true;
+        }
+        if self.updates.busy || self.updates.request {
+            return false;
+        }
         let idle = Duration::from_secs(30);
         let panel_idle = self.panel_seen.unwrap_or(started).elapsed() >= idle;
         let chrome_gone = self

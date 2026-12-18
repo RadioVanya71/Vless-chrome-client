@@ -46,7 +46,7 @@ async function request(command, args) {
   browser = answer;
   return answer.reply;
 }
-function act(work) {
+function act(work, refresh = true) {
   // Serialize quick taps with the current poll so a late reply cannot revert a newer choice.
   pending++;
   actions = actions.then(async () => {
@@ -54,7 +54,7 @@ function act(work) {
     try {
       await refreshing;
       await work();
-      await load();
+      if (refresh) await load();
     } catch (e) {
       error = e.message;
       if (state) render();
@@ -78,6 +78,7 @@ function load() {
     render();
   }).catch(() => {
     state = undefined;
+    $("upgrade").hidden = true;
     switchTab("offline");
     chrome.storage.local.get("armed").then(({armed}) => { $("guard").hidden = !armed; });
     showMessage("");
@@ -224,10 +225,65 @@ function render() {
   $("add").textContent = browser.mode === "except" ? "В исключения" : "Добавить в VPN";
   $("version").textContent = "Версия " + state.version + (state.background ? " · В фоне" : " · Окно открыто");
   $("show").hidden = !state.background;
-  showMessage(error || browser.problem || (!ready && "Проверьте порты и сетевые ядра в клиенте Windows."));
+  drawUpdate();
+  showMessage(error || browser.problem || state.update?.error || (!ready && "Проверьте порты и сетевые ядра в клиенте Windows."));
   drawServers(locked);
   drawSources();
 }
+
+// A portable update also replaces the unpacked files. Offer a reload only
+// when this very folder already contains the new matching manifest.
+const running = chrome.runtime.getManifest();
+let checkedFolder;
+let reloadVersion;
+async function checkFolder(version) {
+  checkedFolder = version;
+  try {
+    const file = await fetch(chrome.runtime.getURL("manifest.json"), {cache: "no-store"});
+    const disk = await file.json();
+    if (disk.version === version && disk.key === running.key && state?.version === version) {
+      reloadVersion = version;
+      drawUpdate();
+    }
+  } catch {
+    // A missing/unreadable file is not an update.
+  }
+}
+function drawUpdate() {
+  const button = $("upgrade");
+  const offer = state.update;
+  if (!offer && !running.update_url && running.key && checkedFolder !== state.version &&
+      state.version.localeCompare(running.version, "en", {numeric: true}) > 0) {
+    checkFolder(state.version);
+  }
+  const reload = !offer && reloadVersion === state.version;
+  button.hidden = !offer && !reload;
+  if (button.hidden) return;
+  const wait = reload && (state.desired || browser.active || browser.blocked);
+  button.disabled = !!offer?.busy || wait;
+  button.title = reload ? (wait ? "Сначала отключите VPN" : "Применить новую версию расширения") :
+    state.importing ? "Дождитесь обновления подписок" :
+    "Доступно обновление Onyx VPN. Клиент Windows перезапустится сам.";
+  button.querySelector("span").textContent = reload ? "Обновить расширение" :
+    offer.installing ? "Обновляем…" : "Обновить до " + offer.version;
+}
+
+$("upgrade").onclick = () => {
+  if (!state || $("upgrade").disabled) return;
+  const version = state.update?.version;
+  if (!version) {
+    if (reloadVersion === state.version && !state.desired && !browser.active && !browser.blocked) {
+      chrome.runtime.reload();
+    }
+    return;
+  }
+  $("upgrade").disabled = true;
+  act(async () => {
+    await request("install_update", {version});
+    // Stop dashboard polls while the client exits and replaces the native host.
+    window.close();
+  }, false);
+};
 
 function drawAutoPreferences() {
   const {auto_options: prefs, desired, anchor_country: country} = state;

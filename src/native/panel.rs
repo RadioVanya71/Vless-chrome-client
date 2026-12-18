@@ -11,6 +11,8 @@ use uuid::Uuid;
 #[derive(Serialize)]
 pub(super) struct Dashboard {
     version: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    update: Option<Update>,
     desired: bool,
     main: bool,
     background: bool,
@@ -32,6 +34,14 @@ pub(super) struct Dashboard {
     subscriptions: Vec<Source>,
     selected_subscription: Option<Uuid>,
     source_choice: bool,
+}
+
+#[derive(Serialize)]
+struct Update {
+    version: String,
+    busy: bool,
+    installing: bool,
+    error: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -109,6 +119,15 @@ fn snapshot(s: &State, ready: bool) -> Dashboard {
     };
     Dashboard {
         version: env!("CARGO_PKG_VERSION"),
+        update: s.updates.ready.as_ref().map(|package| Update {
+            version: package.version.clone(),
+            busy: s.updates.busy || s.updates.request || s.importing,
+            installing: s.updates.installing,
+            error: s
+                .updates
+                .notice
+                .filter(|message| *message != "Клиент обновлён"),
+        }),
         desired: s.desired,
         main: s.config.settings.main_chrome,
         background: s.background,
@@ -158,6 +177,25 @@ pub(crate) fn dispatch(
             let mut reply = Reply::ack();
             reply.dashboard = Some(Box::new(snapshot(s, ready)));
             return (reply, false, None);
+        }
+        Request::InstallUpdate { version } => {
+            // The extension can confirm exactly the verified offer it displayed.
+            // Paths, URLs and installer arguments only come from the client.
+            if s.updates
+                .ready
+                .as_ref()
+                .is_none_or(|p| p.version != version)
+            {
+                return reject("Нет готового обновления этой версии.");
+            }
+            if s.importing {
+                return reject("Дождитесь обновления подписок.");
+            }
+            if s.updates.busy || s.updates.request {
+                return reject("Обновление уже выполняется.");
+            }
+            s.updates.begin();
+            None
         }
         Request::ShowClient {} => {
             if !s.background {
@@ -564,5 +602,47 @@ mod tests {
         assert!(!s.background_idle(old));
         dispatch(&mut s, Request::ShowClient {}, true);
         assert!(s.show_window);
+    }
+    #[test]
+    fn panel_can_only_confirm_a_verified_current_offer_once() {
+        let mut s = session();
+        s.background = true;
+        let confirm = |s: &mut State, version: &str| {
+            dispatch(
+                s,
+                Request::InstallUpdate {
+                    version: version.into(),
+                },
+                true,
+            )
+            .0
+            .error
+        };
+        assert!(serde_json::to_value(snapshot(&s, true))
+            .unwrap()
+            .get("update")
+            .is_none());
+        assert!(confirm(&mut s, "42.0.0").is_some());
+        s.updates.ready = Some(crate::updates::fixture());
+        let reply = serde_json::to_string(&snapshot(&s, true)).unwrap();
+        assert!(
+            reply.contains("42.0.0")
+                && !reply.contains("fixture.zip")
+                && !reply.contains(&"0".repeat(64))
+        );
+        assert!(confirm(&mut s, "41.0.0").is_some());
+        s.importing = true;
+        assert!(confirm(&mut s, "42.0.0").is_some());
+        s.importing = false;
+        assert!(!s.updates.install);
+        assert!(confirm(&mut s, "42.0.0").is_none());
+        assert!(s.updates.install && s.updates.installing && !s.show_window);
+        s.panel_seen = None;
+        assert!(!s.background_idle(Instant::now() - Duration::from_secs(31)));
+        assert!(confirm(&mut s, "42.0.0").is_some());
+        assert!(serde_json::from_str::<Request>(
+            r#"{"command":"install_update","version":"42.0.0","path":"other.zip"}"#
+        )
+        .is_err());
     }
 }

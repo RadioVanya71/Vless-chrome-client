@@ -161,7 +161,7 @@ function update() {
 const panelActions = new Set([
   "auto_preferences", "forget_exit", "select_subscription", "delete_subscription", "dashboard", "connect", "disconnect", "show_client", "select", "set_mode",
   "set_auto", "check_all", "refresh", "import", "status", "add_domain",
-  "remove_domain", "replace_rules"
+  "remove_domain", "replace_rules", "install_update"
 ]);
 const unavailable = "Запустите новую версию клиента Windows и выберите «Настройки → Настроить Chrome».";
 // The host reads and responds to messages in order. A dashboard or action
@@ -181,6 +181,16 @@ function poll() {
   if (port) sync().catch(() => {});
 }
 
+// The sync heartbeat already runs with the popup closed. A badge must never
+// delay proxy reconciliation or wake the Windows client just to check GitHub.
+let badgeVersion;
+function updateBadge(version = "") {
+  if (version === badgeVersion) return;
+  badgeVersion = version;
+  chrome.action.setBadgeText({text: version ? "↑" : ""});
+  chrome.action.setTitle({title: version ? "Onyx VPN · Доступно обновление " + version : "Onyx VPN"});
+}
+
 function connect() {
   if (port) return;
   let responded = false;
@@ -196,6 +206,7 @@ function connect() {
     }
     replyScope = item?.scope ?? siteScope;
     latest = reply;
+    updateBadge(reply.update_available);
     update().then(() => item?.resolve(reply));
     clearTimeout(timer);
     timer = setTimeout(poll, 1000);
@@ -205,6 +216,7 @@ function connect() {
     if (port !== connection) return;
     port = null;
     latest = null;
+    updateBadge();
     for (const item of pending.splice(0)) item.reject(new Error(unavailable));
     clearTimeout(timer);
     update();
