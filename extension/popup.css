@@ -163,8 +163,6 @@ textarea { resize: vertical; font: 12px/1.5 monospace }
 #message { margin: 0 16px 9px; font-size: 13px; border-radius: 10px; padding: 9px 12px; background: #332735; color: #ffc0ba; overflow-wrap: anywhere }
 #offline p { margin-bottom: 20px }
 #reloadHint { margin: 0 14px 8px; padding: 8px 11px; background: #19304a; color: #cee3ff; font-size: 13px; border-radius: 10px }
-#map { font-size: 12px; padding: 2px 0; color: var(--mint); background: transparent; border: 0 }
-#map:hover { text-decoration: underline }
 
 #guard { display: flex; align-items: center; gap: 5px; background: #31291e; color: #ffcf8d; padding: 10px 12px; margin: 0 16px 9px; font-size: 13px; border-radius: 12px }
 #guard .sub { font-size: 12px; color: #d3bda5 }

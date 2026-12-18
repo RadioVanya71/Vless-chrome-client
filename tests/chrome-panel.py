@@ -175,7 +175,8 @@ def verify(context, page):
     routing(page, 10809)
     verify_ports(page, 10809)
     # The server label says Netherlands, but the verified tunnel exits in Germany.
-    expect(page.locator("#map")).to_have_text("Показать на карте · DE", timeout=20000)
+    expect(page.locator("#map")).to_have_count(0)
+    page.wait_for_function("() => state?.exit_country === 'DE'", timeout=20000)
     assert page.evaluate("document.body.scrollWidth <= 392 && document.body.scrollHeight <= 560")
     assert page.evaluate("""() => {
         const panel = getComputedStyle(document.body);

@@ -16,7 +16,6 @@ pub(super) struct Dashboard {
     desired: bool,
     main: bool,
     background: bool,
-    map_enabled: bool,
     exit_country: Option<String>,
     ready: bool,
     connected: bool,
@@ -133,7 +132,6 @@ fn snapshot(s: &State, ready: bool) -> Dashboard {
         desired: s.desired,
         main: s.config.settings.main_chrome,
         background: s.background,
-        map_enabled: s.config.settings.map_location,
         exit_country: s
             .current
             .filter(|_| s.desired && s.config.settings.map_location)

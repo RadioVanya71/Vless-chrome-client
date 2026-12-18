@@ -2608,9 +2608,15 @@ mod tests {
             app.page = Page::Settings;
             {
                 let mut s = app.state.lock().unwrap();
-                s.config.settings.main_chrome = true;
+                s.desired = false;
+                s.config.servers[1].auto = true;
+                s.config.primary = s.current;
+                let connect = crate::native::Request::Connect {};
+                let (_, _, action) = crate::native::dispatch(&mut s, connect, true);
+                assert!(matches!(action, Some(Command::Connect)));
+                assert!(s.panel_map && !s.show_window);
+                s.desired = true;
                 s.extension_seen = Some((std::time::Instant::now(), true));
-                s.panel_map = true;
             }
             assert!(!has(&render(&mut app, 8.1), "Токио"));
             assert!(app.page == Page::Connection);

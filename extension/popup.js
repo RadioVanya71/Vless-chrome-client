@@ -237,8 +237,6 @@ function render() {
   $("add").textContent = browser.mode === "except" ? "В исключения" : "Добавить в VPN";
   $("version").textContent = "Версия " + state.version + (state.background ? " · В фоне" : " · Окно открыто");
   $("show").hidden = !state.background;
-  $("map").hidden = !online || !state.map_enabled;
-  $("map").textContent = state.exit_country ? "Показать на карте · " + state.exit_country : "Показать на карте";
   drawUpdate();
   showMessage(error || browser.problem || state.update?.error || (!ready && "Проверьте порты и сетевые ядра в клиенте Windows."));
   drawServers(locked);
@@ -437,7 +435,6 @@ function openExtensions() {
   chrome.tabs.create({url: "chrome://extensions/"});
 }
 $("manage").onclick = openExtensions;
-$("map").onclick = () => send("show_client");
 $("retry").onclick = () => {
   offlineAttempts = 0;
   act(() => {});
