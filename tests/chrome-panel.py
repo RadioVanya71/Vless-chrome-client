@@ -18,7 +18,7 @@ if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
     raise RuntimeError("Run only on a fresh Windows GitHub-hosted runner")
 trusted = "--trusted-fixture" in sys.argv
 root = Path(__file__).resolve().parents[1]
-app = root / "dist/portable/VLESS-Chrome-Client-Windows-x64"
+app = root / "dist/portable/Onyx-VPN-Windows-x64"
 ext = app / "extension"
 manifest = json.loads((ext / "manifest.json").read_text(encoding="utf-8"))
 digest = hashlib.sha256(base64.b64decode(manifest["key"])).hexdigest()[:32]

@@ -12,7 +12,7 @@ import urllib.request
 import zipfile
 
 root = Path(__file__).resolve().parents[1]
-folder = "VLESS-Chrome-Client-Windows-x64"
+folder = "Onyx-VPN-Windows-x64"
 package = root / "dist" / (folder + ".zip")
 version = json.loads((root / "extension/manifest.json").read_text(encoding="utf-8"))["version"]
 script = (root / "src/updates/install.ps1").read_text(encoding="utf-8")

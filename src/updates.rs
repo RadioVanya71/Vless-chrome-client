@@ -11,9 +11,9 @@ use std::{
 };
 
 const REPO: &str = "https://api.github.com/repos/RadioVanya71/Vless-chrome-client";
-const ARCHIVE: &str = "VLESS-Chrome-Client-Windows-x64.zip";
+const ARCHIVE: &str = "Onyx-VPN-Windows-x64.zip";
 const MAX_ZIP: u64 = 256 * 1024 * 1024;
-const BUNDLE: &str = "VLESS-Chrome-Client-Windows-x64.zip.sigstore.json";
+const BUNDLE: &str = "Onyx-VPN-Windows-x64.zip.sigstore.json";
 const SIGNATURE: &str = "Не удалось подтвердить подпись обновления. Архив не принят.";
 const ACCESS: &str = "Публичные релизы пока недоступны.";
 const NETWORK: &str = "Не удалось связаться с GitHub. Попробуйте позже.";
@@ -181,7 +181,7 @@ fn select(release: Release, current: &str) -> Checked<Option<(String, Asset)>> {
         return Err(INVALID);
     }
     Ok(Some((
-        format!("VLESS-Chrome-Client-Windows-x64-{a}.{b}.{c}.zip"),
+        format!("Onyx-VPN-Windows-x64-{a}.{b}.{c}.zip"),
         asset,
     )))
 }
@@ -587,7 +587,7 @@ mod tests {
     fn release(tag: &str) -> Release {
         serde_json::from_value(serde_json::json!({
           "tag_name":tag, "draft":false,"prerelease":false,
-          "assets":[{"id":123,"name":"VLESS-Chrome-Extension.zip","size":10},
+          "assets":[{"id":123,"name":"Onyx-VPN-Chrome-Extension.zip","size":10},
            {"id":456,"name":ARCHIVE,"size":ZIP.len(),"digest":"sha256:9b4a99a297bff879c9f4caf1c0887f1657c4f4ad7480ac9e47e3689b20bd159b"}]
         })).unwrap()
     }
@@ -610,7 +610,7 @@ mod tests {
     #[test]
     fn stable_update_requires_strictly_newer_numeric_tag_and_exact_asset() {
         let (name, asset) = select(release("v0.2.12"), "0.2.9").unwrap().unwrap();
-        assert_eq!(name, "VLESS-Chrome-Client-Windows-x64-0.2.12.zip");
+        assert_eq!(name, "Onyx-VPN-Windows-x64-0.2.12.zip");
         assert_eq!(asset.id, 456);
         for tag in ["v0.2.12", "0.1.99", "0.2.3"] {
             assert!(select(release(tag), "0.2.12").unwrap().is_none());

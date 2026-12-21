@@ -13,7 +13,7 @@ import zipfile
 from windows_version import CLIENTS, properties, verify
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "VLESS-Chrome-Client-Windows-x64"
+NAME = "Onyx-VPN-Windows-x64"
 
 
 def package_licenses(source, destination):
@@ -114,7 +114,7 @@ def main():
                 checksums.append(f"{digest}  {item.relative_to(app).as_posix()}\n")
         (app / "SHA256SUMS.txt").write_text("".join(checksums), encoding="utf-8")
         portable = f"{NAME}.zip"
-        extension = "VLESS-Chrome-Extension.zip"
+        extension = "Onyx-VPN-Chrome-Extension.zip"
         archive(staging / portable, app, NAME)
         archive(staging / extension, app / "extension", "extension")
         for name in (portable, extension):

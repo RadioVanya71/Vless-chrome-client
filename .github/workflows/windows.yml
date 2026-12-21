@@ -72,12 +72,12 @@ jobs:
         id: package
         shell: pwsh
         run: |
-          Expand-Archive -LiteralPath dist/VLESS-Chrome-Client-Windows-x64.zip -DestinationPath dist/portable
-          Expand-Archive -LiteralPath dist/VLESS-Chrome-Extension.zip -DestinationPath dist/addon
+          Expand-Archive -LiteralPath dist/Onyx-VPN-Windows-x64.zip -DestinationPath dist/portable
+          Expand-Archive -LiteralPath dist/Onyx-VPN-Chrome-Extension.zip -DestinationPath dist/addon
           $version = (cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json).packages[0].version
           if (!$version) { throw 'Missing release version' }
           "tag=v$version" >> $env:GITHUB_OUTPUT
-          $app = 'dist/portable/VLESS-Chrome-Client-Windows-x64'
+          $app = 'dist/portable/Onyx-VPN-Windows-x64'
           foreach ($file in 'vless-chrome-client.exe','xray.exe','sing-box.exe','extension/manifest.json','SHA256SUMS.txt') {
             if (!(Test-Path -LiteralPath "$app/$file" -PathType Leaf)) { throw "Missing $file" }
           }
@@ -115,14 +115,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         id: portable
         with:
-          name: VLESS-Chrome-Client-Windows-x64
+          name: Onyx-VPN-Windows-x64
           path: dist/portable/
           compression-level: 6
           include-hidden-files: true
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: VLESS-Chrome-Extension
+          name: Onyx-VPN-Chrome-Extension
           path: dist/addon/
           compression-level: 6
           include-hidden-files: true
@@ -144,19 +144,30 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Download the exact tested Windows artifact
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           ARCHIVE_ID: ${{ needs.windows.outputs.archive }}
         run: |
-          $zip = 'VLESS-Chrome-Client-Windows-x64.zip'
+          $zip = 'Onyx-VPN-Windows-x64.zip'
           gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:ARCHIVE_ID/zip" > $zip
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Expand-Archive -LiteralPath $zip -DestinationPath verify
-          if (!(Test-Path 'verify/VLESS-Chrome-Client-Windows-x64/vless-chrome-client.exe' -PathType Leaf)) { throw 'Missing client folder' }
+          if (!(Test-Path 'verify/Onyx-VPN-Windows-x64/vless-chrome-client.exe' -PathType Leaf)) { throw 'Missing client folder' }
+          python scripts/legacy-archive.py
+          if ($LASTEXITCODE) { throw 'Compatibility archive verification failed' }
       - name: Sign release provenance using the workflow identity
         id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: Onyx-VPN-Windows-x64.zip
+          create-storage-record: false
+      - name: Sign the compatibility package for older clients
+        id: legacy
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
           subject-path: VLESS-Chrome-Client-Windows-x64.zip
@@ -165,23 +176,28 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          LEGACY: ${{ steps.legacy.outputs.bundle-path }}
           BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
         run: |
-          $zip = 'VLESS-Chrome-Client-Windows-x64.zip'
-          $signature = "$zip.sigstore.json"
-          Copy-Item -LiteralPath $env:BUNDLE -Destination $signature
-          $verifier = './verify/VLESS-Chrome-Client-Windows-x64/verifier'
-          gh attestation verify $zip --bundle $signature --custom-trusted-root "$verifier/trusted_root.jsonl" --repo "$env:GITHUB_REPOSITORY" --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/windows.yml" --source-ref "$env:GITHUB_REF" --deny-self-hosted-runners
-          if ($LASTEXITCODE) { throw 'Signature verification failed' }
-          $originalToken = $env:GH_TOKEN
-          try {
-            Remove-Item Env:GH_TOKEN
-            $env:GH_NO_UPDATE_NOTIFIER = '1'
-            $env:GH_PROMPT_DISABLED = '1'
-            & "$verifier/gh.exe" attestation verify $zip --bundle $signature --custom-trusted-root "$verifier/trusted_root.jsonl" --repo "$env:GITHUB_REPOSITORY" --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/windows.yml" --source-ref "$env:GITHUB_REF" --deny-self-hosted-runners
-            if ($LASTEXITCODE) { throw 'Client-side verification failed' }
-          } finally {
-            $env:GH_TOKEN = $originalToken
+          $assets = @()
+          foreach ($zip in 'Onyx-VPN-Windows-x64.zip','VLESS-Chrome-Client-Windows-x64.zip') {
+            $bundlePath = if ($zip.StartsWith('Onyx-')) { $env:BUNDLE } else { $env:LEGACY }
+            $signature = "$zip.sigstore.json"
+            Copy-Item -LiteralPath $bundlePath -Destination $signature
+            $verifier = './verify/Onyx-VPN-Windows-x64/verifier'
+            gh attestation verify $zip --bundle $signature --custom-trusted-root "$verifier/trusted_root.jsonl" --repo "$env:GITHUB_REPOSITORY" --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/windows.yml" --source-ref "$env:GITHUB_REF" --deny-self-hosted-runners
+            if ($LASTEXITCODE) { throw 'Signature verification failed' }
+            $originalToken = $env:GH_TOKEN
+            try {
+              Remove-Item Env:GH_TOKEN
+              $env:GH_NO_UPDATE_NOTIFIER = '1'
+              $env:GH_PROMPT_DISABLED = '1'
+              & "$verifier/gh.exe" attestation verify $zip --bundle $signature --custom-trusted-root "$verifier/trusted_root.jsonl" --repo "$env:GITHUB_REPOSITORY" --signer-workflow "$env:GITHUB_REPOSITORY/.github/workflows/windows.yml" --source-ref "$env:GITHUB_REF" --deny-self-hosted-runners
+              if ($LASTEXITCODE) { throw 'Client-side verification failed' }
+            } finally {
+              $env:GH_TOKEN = $originalToken
+            }
+            $assets += $zip, $signature
           }
           $tag = $env:GITHUB_REF_NAME
           $ref = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha'
@@ -190,8 +206,8 @@ jobs:
             $ref = gh api "repos/$env:GITHUB_REPOSITORY/commits/$tag" --jq '.sha'
             if ($LASTEXITCODE -or $ref -ne $env:GITHUB_SHA) { throw 'Tag changed during build' }
           }
-          $notes = "./verify/VLESS-Chrome-Client-Windows-x64/docs/RELEASE-$tag.md"
+          $notes = "./verify/Onyx-VPN-Windows-x64/docs/RELEASE-$tag.md"
           $notesArgs = @('--generate-notes')
           if (Test-Path -LiteralPath $notes -PathType Leaf) { $notesArgs = @('--notes-file', $notes) }
-          gh release create $tag $zip $signature --repo "$env:GITHUB_REPOSITORY" --verify-tag --title "VLESS Chrome Client $tag" @notesArgs
+          gh release create $tag @assets --repo "$env:GITHUB_REPOSITORY" --verify-tag --title "Onyx VPN $tag" @notesArgs
           if ($LASTEXITCODE) { throw 'Release failed' }

@@ -1,4 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+#[cfg(windows)]
+mod tray;
 use std::sync::{Arc, Mutex};
 use vless_chrome_client::{config, failover, model::State, protocol, ui, updates};
 fn start(background: bool) -> anyhow::Result<()> {
@@ -74,6 +76,8 @@ fn start(background: bool) -> anyhow::Result<()> {
     if start_id.is_some() && args.get(3).is_some_and(|s| s == "--resume") {
         let _ = tx.try_send(failover::Command::Resume);
     }
+    #[cfg(windows)]
+    let tray = tray::Tray::start(state.clone());
     let mut show = !background;
     if background {
         let started = std::time::Instant::now();
@@ -95,10 +99,18 @@ fn start(background: bool) -> anyhow::Result<()> {
     let app_tx = tx.clone();
     let app_state = state.clone();
     let result = if show {
+        let png = include_bytes!("../extension/icon128.png");
+        let logo = image::load_from_memory(png)?.into_rgba8();
+        let icon = eframe::egui::IconData {
+            width: logo.width(),
+            height: logo.height(),
+            rgba: logo.into_raw(),
+        };
         eframe::run_native(
             concat!("Onyx VPN ", env!("CARGO_PKG_VERSION")),
             eframe::NativeOptions {
                 viewport: eframe::egui::ViewportBuilder::default()
+                    .with_icon(icon)
                     .with_inner_size([960.0, 720.0])
                     .with_min_inner_size([480.0, 440.0]),
                 ..Default::default()
@@ -117,6 +129,10 @@ fn start(background: bool) -> anyhow::Result<()> {
     } else {
         Ok(())
     };
+    #[cfg(windows)]
+    if let Some(tray) = tray {
+        tray.stop();
+    }
     let resume = state.lock().unwrap().desired;
     rt.block_on(async {
         updater.abort();

@@ -2,7 +2,7 @@
 
 **VPN для браузера на Windows 10 и 11 x64.** Подключайте отдельное окно или пользуйтесь привычным профилем Chrome со своими закладками и аккаунтами. Остальные программы продолжат работать через обычное подключение.
 
-[**Скачать для Windows x64**](https://github.com/RadioVanya71/Vless-chrome-client/releases/latest/download/VLESS-Chrome-Client-Windows-x64.zip) · [Что нового](https://github.com/RadioVanya71/Vless-chrome-client/releases/latest) · [Руководство](docs/GUIDE.md)
+[**Скачать для Windows x64**](https://github.com/RadioVanya71/Vless-chrome-client/releases/latest/download/Onyx-VPN-Windows-x64.zip) · [Что нового](https://github.com/RadioVanya71/Vless-chrome-client/releases/latest) · [Руководство](docs/GUIDE.md)
 
 Понадобится своя ссылка на подписку или профиль VLESS. Права администратора и установка драйверов не требуются.
 

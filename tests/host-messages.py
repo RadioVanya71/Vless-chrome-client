@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import tempfile
 
-root = Path(__file__).resolve().parents[1] / "dist/portable/VLESS-Chrome-Client-Windows-x64"
+root = Path(__file__).resolve().parents[1] / "dist/portable/Onyx-VPN-Windows-x64"
 manifest = json.loads((root / "extension/manifest.json").read_text(encoding="utf-8"))
 key_hash = hashlib.sha256(base64.b64decode(manifest["key"])).hexdigest()[:32]
 local_id = "".join(chr(97 + int(c, 16)) for c in key_hash)

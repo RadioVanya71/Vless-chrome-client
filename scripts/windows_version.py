@@ -12,9 +12,12 @@ CLIENTS = {"vless-chrome-client.exe": "Onyx VPN for Windows",
 
 
 def properties(name, description, file_version=VERSION):
-    return dict(CompanyName="RadioVanya71", ProductName="Onyx VPN",
+    fields = dict(CompanyName="RadioVanya71", ProductName="Onyx VPN",
                 FileDescription=description, OriginalFilename=name,
                 InternalName=Path(name).stem, FileVersion=file_version, ProductVersion=VERSION)
+    if name in CLIENTS:
+        fields["LegalCopyright"] = "Copyright (c) 2026 RadioVanya71 - Onyx VPN"
+    return fields
 
 
 def compile_resource(target, fields):
@@ -46,8 +49,11 @@ END
 """
     with tempfile.TemporaryDirectory() as temp:
         rc = Path(temp) / "version.rc"
+        if fields["OriginalFilename"] in CLIENTS:
+            shutil.copyfile(ROOT / "assets/onyx.ico", Path(temp) / "onyx.ico")
+            source += '1 ICON "onyx.ico"\n'
         rc.write_text(source, encoding="ascii")
-        subprocess.run([compiler, "-F", "pe-x86-64", "-i", rc, "-O", fmt, "-o", target], check=True)
+        subprocess.run([compiler, "-F", "pe-x86-64", "-i", rc, "-O", fmt, "-o", target.resolve()], cwd=temp, check=True)
 
 
 def verify(path, fields):
@@ -55,7 +61,7 @@ def verify(path, fields):
     import json
     import os
     script = """$v = [Diagnostics.FileVersionInfo]::GetVersionInfo($env:VERSION_EXE)
-    $v | Select-Object CompanyName,ProductName,FileDescription,OriginalFilename,InternalName,FileVersion,ProductVersion | ConvertTo-Json -Compress"""
+    $v | Select-Object """ + ",".join(fields) + " | ConvertTo-Json -Compress"
     result = subprocess.check_output(["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
                                      env=dict(os.environ, VERSION_EXE=str(path.resolve())))
     if json.loads(result) != fields:
