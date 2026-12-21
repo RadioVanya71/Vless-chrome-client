@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+from windows_version import stamp
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = "VLESS-Chrome-Client-Windows-x64"
@@ -80,6 +81,8 @@ def main():
         app.mkdir()
         for name in ("vless-chrome-client.exe", "vless-native-host.exe"):
             shutil.copy2(args.bin_dir / name, app / name)
+        stamp(app / "vless-chrome-client.exe", "Onyx VPN for Windows")
+        stamp(app / "vless-native-host.exe", "Onyx VPN native messaging host for Chrome")
         for name in ("xray.exe", "sing-box.exe", "LICENSE-Xray.txt", "LICENSE-sing-box.txt"):
             shutil.copyfile(ROOT / "runtime" / name, app / name)
         shutil.copytree(ROOT / "runtime/core-sources", app / "core-sources")

@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from windows_version import stamp
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "runtime"
@@ -66,6 +67,8 @@ def build(repo, version, commit, exe, license_name, package, tags, flags, module
         if tags:
             args.extend(["-tags", tags])
         run(*args, "-o", target, package)
+        if exe in ("xray.exe", "sing-box.exe"):
+            stamp(target, f"{repo} (Onyx VPN build)", version)
         run("go", "mod", "verify")
         shutil.copyfile(source / "LICENSE", OUT / license_name)
         # Keep the actual module versions, checksums and recipe with the corresponding source.
@@ -86,4 +89,6 @@ if __name__ == "__main__":
     (OUT / "core-sources").mkdir(exist_ok=True)
     for spec in TARGETS:
         build(*spec)
+    shutil.copyfile(ROOT / "scripts/windows_version.py", OUT / "core-sources/windows_version.py")
+    shutil.copyfile(ROOT / "Cargo.toml", OUT / "core-sources/Cargo.toml")
     shutil.copyfile(__file__, OUT / "core-sources/build-go.py")

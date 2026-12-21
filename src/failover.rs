@@ -376,9 +376,12 @@ pub(crate) async fn run_with_browser(
             paths.available(CoreKind::SingBox),
             paths.available(CoreKind::Xray),
         ];
+        for issue in &paths.issues {
+            s.event(issue);
+        }
+        s.core_issues.clone_from(&paths.issues);
         if s.proxy_ready && !paths.ready(previous_core) {
             s.status = "Выбранное ядро недоступно".into();
-            s.event("Ядро отсутствует или версия не совпадает");
         }
     }
     let mut providers = health::compatibility::Providers::default();

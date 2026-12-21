@@ -1653,6 +1653,9 @@ fn settings(
 ) -> bool {
     page_title(ui, "Настройки", "");
     let go_home = setup.show(ui, state, cmds);
+    for issue in &state.core_issues {
+        ui.label(issue.as_str());
+    }
     let c = &mut state.config.settings;
     card(ui, SURFACE, |ui| {
         if ui

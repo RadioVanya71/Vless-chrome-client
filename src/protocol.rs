@@ -70,6 +70,13 @@ impl CoreKind {
         }
     }
 
+    fn filename(self) -> &'static str {
+        match self {
+            Self::SingBox => "sing-box.exe",
+            Self::Xray => "xray.exe",
+        }
+    }
+
     fn version(self) -> &'static str {
         match self {
             Self::SingBox => SING_BOX_VERSION,
@@ -154,6 +161,7 @@ pub struct CorePaths {
     pub sing_box: PathBuf,
     pub xray: PathBuf,
     available: [bool; 2],
+    pub(crate) issues: Vec<String>,
 }
 
 impl CorePaths {
@@ -167,6 +175,7 @@ impl CorePaths {
             sing_box,
             xray,
             available: [false; 2],
+            issues: Vec::new(),
         }
     }
 
@@ -176,6 +185,10 @@ impl CorePaths {
             check_core_version(CoreKind::Xray, &self.xray)
         );
         self.available = [sing_box.is_ok(), xray.is_ok()];
+        self.issues = [sing_box, xray]
+            .into_iter()
+            .filter_map(|result| result.err().map(|e| e.to_string()))
+            .collect();
     }
 
     pub fn available(&self, kind: CoreKind) -> bool {
@@ -503,7 +516,7 @@ impl Core {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
-                .map_err(|_| anyhow::anyhow!("Не удалось запустить {}", kind.label()))?;
+                .map_err(|e| anyhow::anyhow!(launch_error(kind.filename(), &e)))?;
             #[cfg(windows)]
             let job = winjob::Job::attach(&child)?;
             let (tx, faults) = watch::channel(None);
@@ -564,6 +577,42 @@ impl Core {
         let _ = self.child.wait().await;
     }
 }
+// Only fixed labels and numeric OS codes may be sent to Chrome.
+pub(crate) fn launch_error(file: &str, error: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    let missing = "файл не найден. Проверьте комплект установки";
+    let denied = "доступ запрещён. Проверьте права и журнал защиты";
+    let blocked = "запуск запрещён политикой. Обратитесь к администратору";
+    let code = error.raw_os_error();
+    let reason = match code {
+        Some(1260) if cfg!(windows) => blocked,
+        Some(193) if cfg!(windows) => "неверный формат приложения",
+        _ if error.kind() == ErrorKind::NotFound => missing,
+        _ if error.kind() == ErrorKind::PermissionDenied => denied,
+        _ => "не удалось запустить",
+    };
+    match code {
+        Some(n) => format!("{file} — {reason} (код {n})"),
+        None => format!("{file} — {reason}"),
+    }
+}
+
+#[test]
+fn launch_errors_do_not_expose_private_paths() {
+    use std::io::{Error, ErrorKind};
+    let err = Error::new(ErrorKind::PermissionDenied, "private-path");
+    let message = launch_error("xray.exe", &err);
+    assert!(message.contains("доступ запрещён") && !message.contains("private-path"));
+    let missing = Error::from(ErrorKind::NotFound);
+    assert!(launch_error("sing-box.exe", &missing).contains("файл не найден"));
+    #[cfg(windows)]
+    {
+        let policy = Error::from_raw_os_error(1260);
+        let message = launch_error("vless-chrome-client.exe", &policy);
+        assert!(message.contains("политикой") && message.contains("1260"));
+    }
+}
+
 pub async fn check_version(path: &Path) -> Result<()> {
     check_core_version(CoreKind::Xray, path).await
 }
@@ -571,7 +620,15 @@ pub async fn check_version(path: &Path) -> Result<()> {
 pub async fn check_core_version(kind: CoreKind, path: &Path) -> Result<()> {
     let mut c = command(path);
     c.arg("version").stdout(Stdio::piped());
-    let o = tokio::time::timeout(Duration::from_secs(5), c.output()).await??;
+    let o = tokio::time::timeout(Duration::from_secs(5), c.output())
+        .await
+        .map_err(|_| anyhow::anyhow!("{} — нет ответа за 5 секунд", kind.filename()))?
+        .map_err(|e| anyhow::anyhow!(launch_error(kind.filename(), &e)))?;
+    ensure!(
+        o.status.success(),
+        "{} — проверка версии завершилась с ошибкой",
+        kind.filename()
+    );
     let version = String::from_utf8_lossy(&o.stdout);
     let first = version.lines().next().unwrap_or_default();
     let actual_version = match kind {
@@ -581,7 +638,7 @@ pub async fn check_core_version(kind: CoreKind, path: &Path) -> Result<()> {
         CoreKind::SingBox => first.strip_prefix("sing-box version ").map(str::trim),
     };
     ensure!(
-        o.status.success() && actual_version == Some(kind.version()),
+        actual_version == Some(kind.version()),
         "Нужен {} {}",
         kind.label(),
         kind.version()

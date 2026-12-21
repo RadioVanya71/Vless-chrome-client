@@ -404,12 +404,19 @@ pub mod windows {
             return Ok(reply);
         }
         let exe = std::env::current_exe()?.with_file_name("vless-chrome-client.exe");
-        let mut child = tokio::process::Command::new(exe)
+        let child = tokio::process::Command::new(exe)
             .arg("--background")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .spawn()?;
+            .spawn();
+        let mut child = match child {
+            Ok(child) => child,
+            Err(error) => {
+                let reason = crate::protocol::launch_error("vless-chrome-client.exe", &error);
+                return Ok(serde_json::to_vec(&Reply::error(reason))?);
+            }
+        };
         loop {
             tokio::time::sleep(Duration::from_millis(100)).await;
             if let Ok(reply) = forward(dir, Request::Dashboard {}).await {

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import struct
+import shutil
 import subprocess
 import tempfile
 
@@ -31,3 +32,14 @@ with tempfile.TemporaryDirectory() as folder:
         assert reply["use_proxy"] is False and reply["error"]
         data = data[4+length:]
     assert not data
+
+    # Start an isolated host without its companion. Only a safe diagnosis may escape.
+    host = Path(folder) / "vless-native-host.exe"
+    shutil.copyfile(root / host.name, host)
+    query = b'{"command":"dashboard"}'
+    result = subprocess.run([host, origin], input=struct.pack("<I", len(query)) + query,
+                            env=dict(os.environ, LOCALAPPDATA=folder), timeout=20,
+                            capture_output=True, check=True)
+    error = json.loads(result.stdout[4:])["error"]
+    assert "vless-chrome-client.exe" in error and "файл не найден" in error
+    assert folder not in error

@@ -18,6 +18,7 @@ pub(super) struct Dashboard {
     background: bool,
     exit_country: Option<String>,
     ready: bool,
+    core_issues: Vec<String>,
     connected: bool,
     current: Option<Uuid>,
     primary: Option<Uuid>,
@@ -139,6 +140,7 @@ fn snapshot(s: &State, ready: bool) -> Dashboard {
             .and_then(|id| s.quality.get(&id)?.map_exit.as_ref())
             .map(|loc| loc.country.clone()),
         ready: s.proxy_ready && ready,
+        core_issues: s.core_issues.clone(),
         connected: s.desired
             && s.current
                 .and_then(|id| s.quality.get(&id))

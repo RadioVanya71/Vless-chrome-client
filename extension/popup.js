@@ -83,15 +83,17 @@ function load() {
     $("settings").disabled = false;
     document.querySelector("nav").inert = false;
     render();
-  }).catch(() => {
+  }).catch(reason => {
     state = undefined;
     $("upgrade").hidden = true;
     $("reloadHint").hidden = true;
     switchTab("offline");
     offlineAttempts++;
-    $("recovery").textContent = offlineAttempts < 5
+    const launchFailed = reason.message?.startsWith("vless-chrome-client.exe — ");
+    if (launchFailed) offlineAttempts = 5;
+    $("recovery").textContent = launchFailed ? reason.message : offlineAttempts < 5
       ? "Восстанавливаем связь с Onyx VPN…"
-      : "Откройте Onyx VPN для Windows и нажмите «Повторить».";
+      : reason.message || "Откройте Onyx VPN для Windows и нажмите «Повторить».";
     chrome.storage.local.get("armed").then(({armed}) => { $("guard").hidden = !armed; });
     showMessage("");
   });
@@ -244,7 +246,8 @@ function render() {
   $("version").textContent = "Версия " + state.version + (state.background ? " · В фоне" : " · Окно открыто");
   $("show").hidden = !state.background;
   drawUpdate();
-  showMessage(error || browser.problem || state.update?.error || (!ready && "Проверьте порты и сетевые ядра в клиенте Windows."));
+  showMessage(error || browser.problem || state.update?.error || (!ready &&
+    (state.core_issues?.join(" · ") || "Проверьте порты и сетевые ядра в клиенте Windows.")));
   drawServers(locked);
   drawSources();
 }

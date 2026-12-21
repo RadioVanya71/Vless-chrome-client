@@ -242,7 +242,7 @@ test("reject commands outside the popup, unknown operations and stale port reque
   assert.equal(sent.length,1);
   const old=popup(events,{command:"dashboard"});
   events.end();
-  assert.ok((await old).error);
+  assert.match((await old).error, /vless-native-host[.]exe/);
   events.alarm({name:"reconnect"});
   assert.equal(sent.at(-1).command,"sync");
   await report(on);

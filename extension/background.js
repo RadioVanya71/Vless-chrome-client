@@ -187,7 +187,7 @@ const panelActions = new Set([
   "set_auto", "check_all", "refresh", "import", "status", "add_domain",
   "remove_domain", "replace_rules", "install_update"
 ]);
-const unavailable = "Запустите новую версию клиента Windows и выберите «Настройки → Настроить Chrome».";
+const unavailable = "Нет связи с vless-native-host.exe. Проверьте настройку Chrome в клиенте и журнал защиты Windows. Если запуск запрещён, обратитесь к администратору.";
 // The host reads and responds to messages in order. A dashboard or action
 // acknowledgement must never be treated as an instruction to clear the proxy.
 const pending = [];
