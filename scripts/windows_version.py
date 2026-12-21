@@ -1,66 +1,53 @@
-"""Write a VERSIONINFO resource to our own unsigned build outputs before hashing."""
-import ctypes
-from ctypes import wintypes as w
+"""Compile version resources before linking. Never modify a finished executable."""
 from pathlib import Path
-import struct
+import shutil
 import subprocess
+import tempfile
 import tomllib
 
-VERSION = tomllib.loads((Path(__file__).resolve().parents[1] / "Cargo.toml").read_text())["package"]["version"]
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
+CLIENTS = {"vless-chrome-client.exe": "Onyx VPN for Windows",
+           "vless-native-host.exe": "Onyx VPN native messaging host for Chrome"}
 
 
-def wide(value):
-    return (value + "\0").encode("utf-16-le")
+def properties(name, description, file_version=VERSION):
+    return dict(CompanyName="RadioVanya71", ProductName="Onyx VPN",
+                FileDescription=description, OriginalFilename=name,
+                InternalName=Path(name).stem, FileVersion=file_version, ProductVersion=VERSION)
 
 
-def align(data):
-    return data + bytes(-len(data) % 4)
-
-
-def block(key, value=b"", children=(), text=True):
-    size = len(value) // 2 if text else len(value)
-    data = align(struct.pack("<HHH", 0, size, int(text)) + wide(key)) + value
-    for child in children:
-        data = align(data) + child
-    return struct.pack("<H", len(data)) + data[2:]
-
-
-def resource(fields):
-    def version(key):
-        a, b, c = map(int, fields[key].split("."))
-        return a << 16 | b, c << 16
-
-    fixed = struct.pack("<13I", 0xFEEF04BD, 0x10000, *version("FileVersion"),
-                        *version("ProductVersion"), 0x3f, 0, 0x40004, 1, 0, 0, 0)
-    strings = block("040904B0", children=[block(k, wide(v)) for k, v in fields.items()])
-    translation = block("Translation", struct.pack("<HH", 0x409, 1200), text=False)
-    return block("VS_VERSION_INFO", fixed, [block("StringFileInfo", children=[strings]),
-                 block("VarFileInfo", children=[translation])], text=False)
-
-
-def stamp(path, description, file_version=VERSION):
-    fields = dict(CompanyName="RadioVanya71", ProductName="Onyx VPN",
-                  FileDescription=description, OriginalFilename=path.name,
-                  InternalName=path.stem, FileVersion=file_version, ProductVersion=VERSION)
-    data = resource(fields)
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    begin = kernel.BeginUpdateResourceW
-    begin.argtypes, begin.restype = [w.LPCWSTR, w.BOOL], w.HANDLE
-    update = kernel.UpdateResourceW
-    update.argtypes = [w.HANDLE, w.LPVOID, w.LPVOID, w.WORD, w.LPVOID, w.DWORD]
-    update.restype = w.BOOL
-    end = kernel.EndUpdateResourceW
-    end.argtypes, end.restype = [w.HANDLE, w.BOOL], w.BOOL
-    handle = begin(str(path.resolve()), False)
-    if not handle:
-        raise ctypes.WinError(ctypes.get_last_error())
-    if not update(handle, 16, 1, 0x409, ctypes.create_string_buffer(data), len(data)):
-        error = ctypes.get_last_error()
-        end(handle, True)
-        raise ctypes.WinError(error)
-    if not end(handle, False):
-        raise ctypes.WinError(ctypes.get_last_error())
-    verify(path, fields)
+def compile_resource(target, fields):
+    compiler = shutil.which("windres") or r"C:\mingw64\bin\windres.exe"
+    fmt = "res" if target.suffix == ".res" else "coff"
+    strings = "\n".join(f'      VALUE "{key}", "{value}\\0"' for key, value in fields.items())
+    source = f"""LANGUAGE 9, 1
+1 VERSIONINFO
+FILEVERSION {fields['FileVersion'].replace('.', ',')},0
+PRODUCTVERSION {VERSION.replace('.', ',')},0
+FILEFLAGSMASK 63
+FILEFLAGS 0
+FILEOS 0x40004
+FILETYPE 1
+FILESUBTYPE 0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+{strings}
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"""
+    with tempfile.TemporaryDirectory() as temp:
+        rc = Path(temp) / "version.rc"
+        rc.write_text(source, encoding="ascii")
+        subprocess.run([compiler, "-F", "pe-x86-64", "-i", rc, "-O", fmt, "-o", target], check=True)
 
 
 def verify(path, fields):
@@ -74,3 +61,8 @@ def verify(path, fields):
     if json.loads(result) != fields:
         raise ValueError(f"Incorrect file properties for {path.name}: {result!r}")
     print(f"Verified {path.name} {fields['FileVersion']} (Onyx VPN {VERSION})")
+
+
+if __name__ == "__main__":
+    for name, description in CLIENTS.items():
+        compile_resource(ROOT / "runtime" / Path(name).with_suffix(".res"), properties(name, description))

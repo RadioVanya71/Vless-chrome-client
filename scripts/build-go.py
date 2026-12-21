@@ -5,7 +5,7 @@ import os
 import shutil
 import subprocess
 import tempfile
-from windows_version import stamp
+from windows_version import compile_resource, properties, verify
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "runtime"
@@ -66,9 +66,13 @@ def build(repo, version, commit, exe, license_name, package, tags, flags, module
                 "-ldflags", ("-s -w -buildid= " + flags).strip()]
         if tags:
             args.extend(["-tags", tags])
-        run(*args, "-o", target, package)
+        fields = None
         if exe in ("xray.exe", "sing-box.exe"):
-            stamp(target, f"{repo} (Onyx VPN build)", version)
+            fields = properties(exe, f"{repo} (Onyx VPN build)", version)
+            compile_resource(source / package / "onyx_windows_amd64.syso", fields)
+        run(*args, "-o", target, package)
+        if fields:
+            verify(target, fields)
         run("go", "mod", "verify")
         shutil.copyfile(source / "LICENSE", OUT / license_name)
         # Keep the actual module versions, checksums and recipe with the corresponding source.
