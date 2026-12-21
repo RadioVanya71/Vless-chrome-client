@@ -21,6 +21,12 @@ let lastList;
 let lastSources;
 let sourceFilter;
 let rules = [];
+let rulesMode;
+const siteActions = {selected: "Vpn", except: "Direct"};
+function visibleRules(all, mode) {
+  const action = siteActions[mode];
+  return action ? all.filter(r => r.action === action || r.action === "Block") : [];
+}
 let error = "";
 let offlineAttempts = 0;
 
@@ -233,7 +239,7 @@ function render() {
     ? "Для VPN пока ничего не выбрано. Добавьте сайт ниже. Остальные сайты открываются напрямую."
     : notes[browser.mode];
   $("includeRow").hidden = browser.mode === "except";
-  $("siteForm").hidden = browser.mode === "off";
+  $("siteForm").hidden = $("siteRules").hidden = !siteActions[browser.mode] || rulesMode !== browser.mode;
   $("add").textContent = browser.mode === "except" ? "В исключения" : "Добавить в VPN";
   $("version").textContent = "Версия " + state.version + (state.background ? " · В фоне" : " · Окно открыто");
   $("show").hidden = !state.background;
@@ -396,13 +402,15 @@ function drawSources() {
 }
 
 function showRules(reply) {
-  rules = reply.rules;
+  rulesMode = browser.mode;
+  rules = visibleRules(reply.rules, rulesMode);
+  $("sharedBlocks").hidden = !rules.some(r => r.action === "Block");
   $("rules").value = JSON.stringify(rules, null, 2);
   const actions = {Vpn: "VPN", Block: "Блокировка", Direct: "Напрямую"};
   $("domains").replaceChildren(...rules.map((r, i) => {
     const row = el("div", "row");
     const label = (r.matching === "Wildcard" ? "*." : "") + r.domain;
-    const remove = button("×", () => replaceRules(rules.filter((_, n) => n !== i)));
+    const remove = button("×", () => replaceRules(rules, i));
     remove.setAttribute("aria-label", "Удалить " + label);
     const name = el("span", "cut grow", label);
     name.title = r.matching === "Domain" ? label + " и поддомены" : label;
@@ -411,8 +419,32 @@ function showRules(reply) {
   }));
   if (!rules.length) $("domains").append(el("p", "sub", "Список пока пуст."));
 }
-function replaceRules(next) {
-  return act(async () => showRules(await request("replace_rules", {rules: next})));
+function replaceRules(next, removeIndex = -1) {
+  const mode = rulesMode;
+  const before = rules;
+  return act(async () => {
+    const action = siteActions[mode];
+    if (!action || next.some(r => r?.action !== action && r?.action !== "Block")) {
+      throw new Error("Для этого режима допустимы только " + action + " и Block.");
+    }
+    const current = await request("status");
+    if (browser.mode !== mode || JSON.stringify(visibleRules(current.rules, mode)) !== JSON.stringify(before)) {
+      showRules(current);
+      throw new Error("Список изменился. Проверьте его и повторите действие.");
+    }
+    // Preserve the other list, including its order relative to shared blocks.
+    const merged = [];
+    let index = 0;
+    for (const rule of current.rules) {
+      if (rule.action !== action && rule.action !== "Block") merged.push(rule);
+      else if (index < next.length) {
+        if (index !== removeIndex) merged.push(next[index]);
+        index++;
+      }
+    }
+    merged.push(...next.slice(index));
+    showRules(await request("replace_rules", {rules: merged}));
+  });
 }
 
 document.querySelectorAll("[data-tab]").forEach(node => {
@@ -455,7 +487,19 @@ $("import").onsubmit = event => {
   send("import", {text});
 };
 $("refresh").onclick = () => send("refresh", {id: null});
-$("mode").onchange = () => send("mode", {mode: $("mode").value});
+$("mode").onchange = () => {
+  const mode = $("mode").value;
+  $("sites").inert = true;
+  $("domain").value = "";
+  act(async () => {
+    try {
+      await request("mode", {mode});
+      showRules(await request("status"));
+    } finally {
+      $("sites").inert = false;
+    }
+  });
+};
 $("siteForm").onsubmit = event => {
   event.preventDefault();
   const input = $("domain").value.trim();
@@ -468,13 +512,15 @@ $("siteForm").onsubmit = event => {
   } catch {
     return showMessage("Введите домен или ссылку на сайт.");
   }
-  const action = $("mode").value === "except" ? "Direct" : "Vpn";
+  const action = siteActions[rulesMode];
+  if (!action || $("mode").value !== rulesMode) return;
   const ip = domain.includes(":") || /^[0-9.]+$/.test(domain);
   const matching = !ip && action === "Vpn" && $("include").checked ? "Domain" : "Exact";
   act(async () => {
     // Read the latest rules, including changes made in the desktop window.
     const {rules: current} = await request("status");
-    const next = current.filter(r => r.domain !== domain || r.matching !== matching);
+    if (siteActions[browser.mode] !== action) throw new Error("Режим изменился. Выберите список заново.");
+    const next = current.filter(r => r.action !== action || r.domain !== domain || r.matching !== matching);
     next.unshift({domain, action, matching, enabled: true});
     showRules(await request("replace_rules", {rules: next}));
     $("domain").value = "";

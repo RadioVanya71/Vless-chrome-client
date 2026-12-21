@@ -24,7 +24,7 @@ impl Rules {
         page_title(
             ui,
             "Сайты",
-            "Правила применяются сверху вниз к HTTP-входам выбранных сайтов и исключений",
+            "VPN — выбранные сайты, DIRECT — исключения, BLOCK — оба списка. Порядок сверху вниз.",
         );
         card(ui, SURFACE, |ui| {
             ui.horizontal_wrapped(|ui| {

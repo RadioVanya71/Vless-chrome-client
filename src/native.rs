@@ -176,7 +176,11 @@ pub fn apply(state: &mut State, request: Request) -> (Reply, bool) {
             });
             state.extension_seen = Some((std::time::Instant::now(), accepted));
             // A split policy needs the current rule order for local fail-closed routing.
-            let split = matches!(scope, BrowserScope::Selected | BrowserScope::Except);
+            let default = match scope {
+                BrowserScope::Selected => Some(Action::Direct),
+                BrowserScope::Except => Some(Action::Vpn),
+                _ => None,
+            };
             return (
                 Reply {
                     dashboard: None,
@@ -197,8 +201,14 @@ pub fn apply(state: &mut State, request: Request) -> (Reply, bool) {
                     server: None,
                     core: None,
                     ports: state.active_ports,
-                    rules: if split && state.desired {
-                        state.config.rules.clone()
+                    rules: if let Some(skip) = default.filter(|_| state.desired) {
+                        state
+                            .config
+                            .rules
+                            .iter()
+                            .filter(|r| r.action != skip)
+                            .cloned()
+                            .collect()
                     } else {
                         vec![]
                     },
@@ -210,7 +220,9 @@ pub fn apply(state: &mut State, request: Request) -> (Reply, bool) {
         Request::AddDomain { domain } => {
             Rule::new(&domain, Match::Exact, Action::Vpn).map(|rule| {
                 let mut rules = state.config.rules.clone();
-                rules.retain(|r| r.matching != Match::Exact || r.domain != rule.domain);
+                rules.retain(|r| {
+                    r.action != Action::Vpn || r.matching != Match::Exact || r.domain != rule.domain
+                });
                 rules.insert(0, rule);
                 rules
             })
@@ -220,7 +232,9 @@ pub fn apply(state: &mut State, request: Request) -> (Reply, bool) {
                 .config
                 .rules
                 .iter()
-                .filter(|r| r.matching != Match::Exact || r.domain != domain)
+                .filter(|r| {
+                    r.action != Action::Vpn || r.matching != Match::Exact || r.domain != domain
+                })
                 .cloned()
                 .collect()
         }),

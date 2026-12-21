@@ -299,10 +299,10 @@ test("live selected policy sends only matching hosts through VPN and updates wit
     await report({...on,rules});
     assert.equal(proxy.value.pacScript.mandatory,true);
     const pac=route();
-    for(const host of ["example.test", "API.EXAMPLE.TEST.", "single.test"]) {
+    for(const host of ["example.test", "API.EXAMPLE.TEST.", "single.test", "public.example.test"]) {
       assert.equal(pac("",host),"PROXY 127.0.0.1:10810");
     }
-    for(const host of ["public.example.test","evilexample.test","disabled.test","cdn.single.test"]) {
+    for(const host of ["evilexample.test","disabled.test","cdn.single.test"]) {
       assert.equal(pac("",host),"DIRECT");
     }
     assert.equal(pac("", "blocked.example.test"),"HTTPS 127.0.0.1:1");

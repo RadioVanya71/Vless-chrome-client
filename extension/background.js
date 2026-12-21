@@ -44,7 +44,8 @@ async function clear() {
 // routing decision enter the in-memory PAC. Never interpolate unchecked code.
 function sitePolicy(snapshot, port) {
   const valid = snapshot && Array.isArray(snapshot.rules) && ["except", "selected"].includes(snapshot.mode);
-  const rules = valid ? snapshot.rules.filter(r => r.enabled).map(r => [
+  const skip = snapshot?.mode === "selected" ? "Direct" : "Vpn";
+  const rules = valid ? snapshot.rules.filter(r => r.enabled && r.action !== skip).map(r => [
     r.domain, r.matching, r.action
   ]) : [];
   const fallback = valid && snapshot.mode === "selected";

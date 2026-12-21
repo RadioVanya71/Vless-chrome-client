@@ -104,13 +104,16 @@
         </div>
         <label id="includeRow" class="row sub"><input id="include" type="checkbox" checked>Включая поддомены</label>
       </form>
-      <h3>Правила</h3>
-      <div id="domains"></div>
-      <details>
-        <summary>Редактировать правила JSON</summary>
-        <textarea id="rules" aria-label="Правила JSON" rows="8" spellcheck="false"></textarea>
-        <button id="save">Сохранить</button>
-      </details>
+      <div id="siteRules" hidden>
+        <h3>Правила</h3>
+        <p class="sub" id="sharedBlocks" hidden>Блокировки действуют в обоих списках.</p>
+        <div id="domains"></div>
+        <details>
+          <summary>Редактировать правила JSON</summary>
+          <textarea id="rules" aria-label="Правила JSON" rows="8" spellcheck="false"></textarea>
+          <button id="save">Сохранить</button>
+        </details>
+      </div>
     </section>
     <section id="preferences" class="page scroll" hidden>
       <h2>Настройки</h2>

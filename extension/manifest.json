@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Onyx VPN",
-  "version": "0.2.29",
+  "version": "0.2.30",
   "description": "Управление VPN в обычном Chrome через Onyx VPN для Windows. Выбор сервера, пинг, скорость, подписки и правила сайтов.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxxpSNyGwzfJSRU3A1qAyMw+G91H/HJ2FIbmea4H39xz4adniKWM7hlFpIotMZ1IYPOOkUvKD+oDu3kNlqdMKcJirTcGWv1NDM5Pp16BzAXjgm9x6go98YVb+JsGJB4V9RDAy5pSceO3KRPXY5+gyaElCKtiUGN86rZt3zgtokDvVTct/R2yDgtZ7VmG/MQ+erdtNEHS/5zmT2KiyZgiRUkeAuDppGiGweE/kO8e14bNk78B/vm6DK/a8WUhz17EmR1VWuXfdpykmCPpp8d9QWy/YEapAtSBuy8pd728w9Jd1ASFmOvpYkuJADl0CElXoTOqxpr4Lo32i9iewaWYWCwIDAQAB",
   "permissions": [

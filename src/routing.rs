@@ -116,7 +116,8 @@ pub fn normalize_domain(value: &str) -> Result<String> {
 pub fn decide(rules: &[Rule], host: &str, default: Action) -> Action {
     rules
         .iter()
-        .find(|r| r.matches(host))
+        // DIRECT belongs to exclusions, VPN to selected sites. BLOCK is shared.
+        .find(|r| r.action != default && r.matches(host))
         .map_or(default, |r| r.action)
 }
 
@@ -152,6 +153,20 @@ pub fn import(text: &str) -> Result<Vec<Rule>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_lists_are_independent_in_both_orders() {
+        let mut rules = [
+            Rule::new("example.org", Match::Domain, Action::Direct).unwrap(),
+            Rule::new("example.org", Match::Domain, Action::Vpn).unwrap(),
+        ];
+        for _ in 0..2 {
+            let host = "www.example.org";
+            assert_eq!(decide(&rules, host, Action::Direct), Action::Vpn);
+            assert_eq!(decide(&rules, host, Action::Vpn), Action::Direct);
+            rules.reverse();
+        }
+    }
 
     #[test]
     fn first_match_respects_subdomains_exceptions_and_enabled_flag() {
