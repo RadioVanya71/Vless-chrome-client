@@ -1,0 +1,232 @@
+diff --git a/ui/mainwindow.h b/ui/mainwindow.h
+--- a/ui/mainwindow.h
++++ b/ui/mainwindow.h
+@@ -70,6 +70,9 @@
+ signals:
+ 
+     void profile_selected(int id);
++    // VLESS Chrome tab, 2026-12-22. GPL-3.0.
++    void chromeGroupsChanged();
++    void chromeStatusChanged();
+ 
+ public slots:
+ 
+@@ -136,6 +139,7 @@
+     void on_tabWidget_currentChanged(int index);
+ 
+ private:
++    void setupChromePage();
+     Ui::MainWindow *ui;
+     QSystemTrayIcon *tray;
+     QShortcut *shortcut_ctrl_f = new QShortcut(QKeySequence("Ctrl+F"), this);
+diff --git a/ui/mainwindow.cpp b/ui/mainwindow.cpp
+--- a/ui/mainwindow.cpp
++++ b/ui/mainwindow.cpp
+@@ -35,6 +35,16 @@
+ #include <unistd.h>
+ #endif
+ 
++#include <QComboBox>
++#include <QFrame>
++#include <QHeaderView>
++#include <QHBoxLayout>
++#include <QItemSelectionModel>
++#include <QPushButton>
++#include <QSignalBlocker>
++#include <QTabWidget>
++#include <QTableView>
++#include <QVBoxLayout>
+ #include <QClipboard>
+ #include <QLabel>
+ #include <QTextBlock>
+@@ -438,6 +448,7 @@
+     connect(TM_auto_update_subsctiption, &QTimer::timeout, this, [&] { UI_update_all_groups(true); });
+     TM_auto_update_subsctiption_Reset_Minute(NekoGui::dataStore->sub_auto_update);
+ 
++    setupChromePage();
+     if (!NekoGui::dataStore->flag_tray) show();
+ }
+ 
+@@ -464,6 +475,166 @@
+         if (NekoGui::profileManager->groupsTabOrder[key] == gid) return key;
+     }
+     return 0;
++}
++
++// VLESS Chrome tab for NekoBox 4.0.1, 2026-12-22. GPL-3.0.
++// The original splitter and all its children stay together. The group tab bar
++// is rebuilt by refresh_groups(), so it cannot own persistent application pages.
++void MainWindow::setupChromePage() {
++    auto pages = new QTabWidget(ui->centralwidget);
++    pages->setDocumentMode(true);
++    int position = ui->verticalLayout_3->indexOf(ui->splitter);
++    ui->verticalLayout_3->removeWidget(ui->splitter);
++    ui->verticalLayout_3->insertWidget(position, pages, 1);
++    pages->addTab(ui->splitter, QStringLiteral("NekoBox"));
++
++    auto page = new QWidget(pages);
++    pages->addTab(page, QStringLiteral("VLESS Chrome"));
++    auto layout = new QVBoxLayout(page);
++    layout->setContentsMargins(14, 12, 14, 10);
++    layout->setSpacing(10);
++    auto hero = new QFrame(page);
++    hero->setObjectName("chromeHero");
++    hero->setStyleSheet(QStringLiteral(
++        "QFrame#chromeHero { background: #192b47; border-radius: 10px; }"
++        "QFrame#chromeHero QLabel { color: #e4efff; background: transparent; }"
++        "QFrame#chromeHero QLabel#eyebrow { color: #86e2cf; font-weight: bold; }"
++        "QFrame#chromeHero QPushButton { background: #a7cbff; color: #142a47;"
++        " border-radius: 6px; padding: 8px 14px; font-weight: bold; }"
++        "QFrame#chromeHero QPushButton:hover { background: #d3e6ff; }"
++        "QFrame#chromeHero QPushButton:disabled { background: #3a506d; color: #afc1d6; }"));
++    layout->addWidget(hero);
++    auto heroRow = new QHBoxLayout(hero);
++    heroRow->setContentsMargins(16, 12, 16, 12);
++    auto details = new QVBoxLayout;
++    heroRow->addLayout(details, 1);
++    auto title = new QLabel(QStringLiteral("VLESS CHROME   /   NekoBox"), hero);
++    title->setObjectName("eyebrow");
++    details->addWidget(title);
++    auto activeName = new QLabel(hero);
++    activeName->setTextFormat(Qt::PlainText);
++    activeName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
++    auto font = activeName->font();
++    font.setBold(true);
++    font.setPixelSize(18);
++    activeName->setFont(font);
++    details->addWidget(activeName);
++    auto endpoint = new QLabel(hero);
++    endpoint->setTextFormat(Qt::PlainText);
++    endpoint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
++    details->addWidget(endpoint);
++    auto start = new QPushButton(QStringLiteral("Подключить"), hero);
++    auto stop = new QPushButton(QStringLiteral("Остановить"), hero);
++    heroRow->addWidget(start);
++    heroRow->addWidget(stop);
++
++    auto bar = new QHBoxLayout;
++    layout->addLayout(bar);
++    auto groups = new QComboBox(page);
++    groups->setAccessibleName(QStringLiteral("Группа NekoBox"));
++    groups->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
++    groups->setMinimumContentsLength(12);
++    bar->addWidget(groups, 1);
++    auto updateGroup = new QPushButton(QStringLiteral("Обновить подписку"), page);
++    auto test = new QPushButton(QStringLiteral("Проверить группу"), page);
++    bar->addWidget(updateGroup);
++    bar->addWidget(test);
++
++    // Share NekoBox's live rows and selection. Do not copy URLs or profile keys.
++    auto table = new QTableView(page);
++    table->setModel(ui->proxyListTable->model());
++    table->setSelectionModel(ui->proxyListTable->selectionModel());
++    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
++    table->setSelectionBehavior(QAbstractItemView::SelectRows);
++    table->setSelectionMode(QAbstractItemView::SingleSelection);
++    table->setAlternatingRowColors(true);
++    table->setWordWrap(false);
++    table->verticalHeader()->setDefaultSectionSize(32);
++    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
++    table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
++    table->setColumnWidth(0, 90);
++    table->setColumnHidden(1, true); // Address is available in the original view.
++    table->setColumnWidth(3, 140);
++    table->setColumnWidth(4, 135);
++    layout->addWidget(table, 1);
++    auto note = new QLabel(page);
++    note->setTextFormat(Qt::PlainText);
++    note->setWordWrap(true);
++    layout->addWidget(note);
++
++    // Ctrl+F is owned by the main window. Qt hides rows per view.
++    auto syncFilter = [=] {
++        for (int i = 0; i < ui->proxyListTable->rowCount(); ++i)
++            table->setRowHidden(i, ui->proxyListTable->isRowHidden(i));
++    };
++    connect(ui->search, &QLineEdit::textChanged, page, syncFilter);
++    auto syncGroup = [=] {
++        syncFilter();
++        QSignalBlocker guard(groups);
++        groups->clear();
++        for (int i = 0; i < ui->tabWidget->count(); ++i)
++            groups->addItem(ui->tabWidget->tabText(i), ui->tabWidget->tabBar()->tabData(i));
++        groups->setCurrentIndex(ui->tabWidget->currentIndex());
++        const auto group = NekoGui::profileManager->CurrentGroup();
++        updateGroup->setEnabled(group && !group->url.isEmpty());
++        test->setEnabled(group != nullptr);
++    };
++    connect(this, &MainWindow::chromeGroupsChanged, page, syncGroup);
++    connect(groups, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated),
++            page, [=](int index) {
++                if (index >= 0 && index < groups->count())
++                    ui->tabWidget->setCurrentIndex(groupId2TabIndex(groups->itemData(index).toInt()));
++            });
++    connect(updateGroup, &QPushButton::clicked, page, [=] {
++        if (NekoGui::profileManager->CurrentGroup()) on_menu_update_subscription_triggered();
++    });
++    connect(test, &QPushButton::clicked, page, [=] {
++        if (NekoGui::profileManager->CurrentGroup()) speedtest_current_group(1, true);
++    });
++    auto oneVisibleRow = [=] {
++        const auto rows = table->selectionModel()->selectedIndexes();
++        return !rows.isEmpty() && !table->isRowHidden(rows.first().row()) &&
++               get_now_selected_list().size() == 1;
++    };
++    auto syncStatus = [=] {
++        const auto ds = NekoGui::dataStore;
++        activeName->setText(running ? running->bean->DisplayName() : QStringLiteral("Нет подключения"));
++        activeName->setToolTip(activeName->text());
++        endpoint->setText(ui->label_inbound->text());
++        start->setEnabled(!select_mode && oneVisibleRow());
++        stop->setEnabled(!select_mode && running != nullptr);
++        if (ds->spmode_system_proxy || ds->spmode_vpn)
++            note->setText(QStringLiteral("Включён системный прокси или TUN. Смена сервера может затронуть другие программы."));
++        else if (ds->inbound_address != QStringLiteral("127.0.0.1") || ds->inbound_socks_port < 1024 ||
++                 ds->inbound_socks_port > 65535)
++            note->setText(QStringLiteral("Проверьте локальный вход. Расширение ожидает Mixed на 127.0.0.1 и порт от 1024 до 65535."));
++        else
++            note->setText(QStringLiteral("В расширении Chrome выберите Mixed / HTTP и порт %1. Перед остановкой отключите прокси в Chrome. Профиль общий для всех клиентов NekoBox.").arg(ds->inbound_socks_port));
++    };
++    connect(this, &MainWindow::chromeStatusChanged, page, syncStatus);
++    connect(ui->search, &QLineEdit::textChanged, page, syncStatus);
++    connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, page, syncStatus);
++    connect(pages, &QTabWidget::currentChanged, page, [=](int) {
++        if (pages->currentWidget() == page) {
++            syncGroup();
++            syncStatus();
++        }
++    });
++    connect(start, &QPushButton::clicked, page, [=] {
++        if (!select_mode && oneVisibleRow()) neko_start();
++    });
++    connect(stop, &QPushButton::clicked, page, [=] {
++        if (!select_mode && running) neko_stop();
++    });
++    syncGroup();
++    syncStatus();
++    if (QCoreApplication::arguments().contains(QStringLiteral("--verify-chrome-tab"))) {
++        pages->setCurrentWidget(page);
++        if (pages->currentWidget() != page || pages->count() != 2 ||
++            NekoGui::dataStore->spmode_vpn || NekoGui::dataStore->spmode_system_proxy ||
++            ui->checkBox_VPN->isChecked() || ui->checkBox_SystemProxy->isChecked())
++            qFatal("Chrome tab or clean profile check failed");
++    }
+ }
+ 
+ void MainWindow::on_tabWidget_currentChanged(int index) {
+@@ -511,6 +682,7 @@
+     refresh_proxy_list_impl(-1, gsa);
+ 
+     NekoGui::dataStore->refreshing_group = false;
++    emit chromeGroupsChanged();
+ }
+ 
+ // callback
+@@ -889,6 +1061,7 @@
+     }
+ 
+     icon_status = icon_status_new;
++    emit chromeStatusChanged();
+ }
+ 
+ // table显示

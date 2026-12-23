@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>Локальный прокси</title>
+<link rel="stylesheet" href="popup.css">
+<script defer src="popup.js"></script>
+<header>
+  <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+    <rect width="40" height="40" fill="#125853" rx="13"/>
+    <path d="M10 19 10 10 16 15 Q20 13 24 15 L30 10 30 19 C35 35 5 35 10 19Z" fill="#aff7d6"/>
+    <path d="M15 20v2m10-2v2m-6 2h2" stroke="#125853" stroke-width="2" stroke-linecap="round"/>
+  </svg>
+  <div><h1>Локальный прокси</h1>Для NekoBox · Обычные окна Chrome</div>
+</header>
+<main>
+  <div id="state" role="status">Проверяем настройки…</div>
+  <form>
+    <div class="row">
+      <label>Тип входа
+        <select id="scheme" disabled>
+          <option value="http">Mixed / HTTP</option>
+          <option value="socks5">SOCKS5</option>
+        </select>
+      </label>
+      <label>Порт NekoBox
+        <input type="text" inputmode="numeric" id="port" maxlength="5" pattern="[0-9]{4,5}" placeholder="Номер" required disabled>
+      </label>
+    </div>
+    <p id="info">Введите порт рядом с 127.0.0.1 в NekoBox. Ссылка на подписку не нужна.</p>
+    <button id="apply" disabled>Включить в Chrome</button>
+  </form>
+  <button id="reset" type="button" hidden>Сбросить настройки расширения</button>
+  <div role="alert" id="error"></div>
+</main>
+<footer>Подписку и сервер выбирайте в NekoBox. Для работы только в Chrome оставьте TUN и системный прокси NekoBox выключенными.</footer>
+</html>

@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "minimum_chrome_version": "110",
+  "name": "Локальный прокси для NekoBox",
+  "version": "1.0.0",
+  "description": "Направляет веб-запросы обычных окон профиля Chrome в локальный HTTP или SOCKS5-прокси. Требуется работающий NekoBox.",
+  "permissions": ["proxy", "privacy", "storage"],
+  "background": { "service_worker": "worker.js" },
+  "action": { "default_popup": "popup.html", "default_title": "Локальный прокси" }
+}
