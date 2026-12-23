@@ -39,7 +39,7 @@ def prepare():
     fetch('MatsuriDayo/nekoray', UPSTREAM, SRC)
     run('git','-c','core.autocrlf=false','submodule','update','--init','--recursive',cwd=SRC)
     run(sys.executable,KIT/'check-patch.py',SRC)
-    run('git','apply','--whitespace=error',KIT/'neko-vless-chrome.patch',cwd=SRC)
+    run('git','-c','core.autocrlf=false','apply','--whitespace=error',KIT/'neko-vless-chrome.patch',cwd=SRC)
     # Label this build distinctly in Windows and the UI.
     for rel, old, new in [
         ('cmake/windows/windows.cmake','FILE_DESCRIPTION "nekobox"','FILE_DESCRIPTION "NekoBox VLESS Chrome (unofficial)"'),

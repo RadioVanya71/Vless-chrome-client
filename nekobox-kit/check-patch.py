@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory() as work:
     for name in ['mainwindow.cpp', 'mainwindow.h', 'mainwindow.ui']:
         shutil.copyfile(root/'ui'/name, dest/name)
     def apply(*flags):
-        subprocess.run(['git', 'apply', '--whitespace=error', *flags, str(patch)], check=True, cwd=work)
+        subprocess.run(['git', '-c', 'core.autocrlf=false', 'apply', '--whitespace=error', *flags, str(patch)], check=True, cwd=work)
     apply('--check')
     apply()
     src = (dest / 'mainwindow.cpp').read_text(encoding='utf-8')

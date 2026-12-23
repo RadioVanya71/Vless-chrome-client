@@ -35,7 +35,7 @@ jobs:
         id: dependencies
         with:
           path: work/deps
-          key: neko-win22-msvc-v2-${{ hashFiles('nekobox-kit/build.py') }}
+          key: neko-win22-msvc-zxing2-yaml070-protobuf214-v1
       - name: Compile static dependencies
         if: steps.dependencies.outputs.cache-hit != 'true'
         working-directory: work
